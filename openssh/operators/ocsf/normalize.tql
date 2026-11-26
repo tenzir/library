@@ -13,6 +13,14 @@ description: |
   contains neither a timestamp nor a host, so the operator takes both from the
   Syslog envelope.
 
+  The operator also accepts journald records as `journalctl -o json` exports
+  them. Select those by their `SYSLOG_IDENTIFIER` field:
+
+  ```tql
+  where SYSLOG_IDENTIFIER in openssh::$app_names
+  openssh::ocsf::normalize
+  ```
+
   Use it on a stream of Syslog events. The constant `openssh::$app_names` holds
   the application names that OpenSSH daemons use across distributions. Use
   `openssh::ocsf::map` instead when your pipeline already contains a
@@ -31,6 +39,24 @@ args:
 ---
 
 $into.syslog = $syslog
+// A journald record, as `journalctl -o json` exports it, carries the
+// envelope in its own fields. The source timestamp is the sender's time in
+// microseconds and falls back to the time of receipt.
+if $into.syslog.MESSAGE? != null {
+  $into.syslog = {
+    timestamp: from_epoch((
+      $into.syslog._SOURCE_REALTIME_TIMESTAMP? else $into.syslog.__REALTIME_TIMESTAMP?
+    ).int() * 1us),
+    hostname: $into.syslog._HOSTNAME?,
+    app_name: $into.syslog.SYSLOG_IDENTIFIER?,
+    process_id: $into.syslog._PID? else $into.syslog.SYSLOG_PID?,
+    severity: $into.syslog.PRIORITY?.int(),
+    facility: $into.syslog.SYSLOG_FACILITY?.int(),
+    message: $into.syslog.MESSAGE,
+    raw: $into.syslog.print_ndjson(),
+    format: "journald",
+  }
+}
 // RFC 3164 events from `read_syslog` carry the message in `content` and the
 // timestamp as a string, usually without a year, such as `Nov  6 09:13:01`.
 $into.syslog.message = $into.syslog.message? else $into.syslog.content?
