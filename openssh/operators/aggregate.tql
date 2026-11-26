@@ -82,24 +82,28 @@ if $openssh._role == "standalone" {
   // records with the same timestamp.
   _records = _records.sort()
   _touts = _records.where(r => r.terminal).map(r => {t: r.t, i: r.i, outcome: r.outcome})
+  _fevs = _records.where(r => r.role == "failure_evidence").map(r => {t: r.t, i: r.i})
   _keyed = _records.map(r => {
     ...r,
     past: _touts.where(x => x.t < r.t or (x.t == r.t and x.i <= r.i)).length(),
     past_outcome: _touts.where(x => x.t < r.t or (x.t == r.t and x.i <= r.i)).last().outcome?,
     next_outcome: _touts.where(x => x.t > r.t or (x.t == r.t and x.i >= r.i)).first().outcome?,
+    next_failure: _fevs.where(x => x.t > r.t or (x.t == r.t and x.i > r.i)).length() > 0,
   })
   _keyed = _keyed.map(r => {
     ...r,
     key: (f"attempt:{r.past}" if r.role in ["terminal", "after"]
       else "network_logoff" if r.role == "network_logoff"
       else f"attempt:{r.past + 1}" if r.role == "before" and r.next_outcome != null
-      else f"pending:{r.past}" if r.role == "before"
+      // Context without a later verdict joins the failure evidence that
+      // follows it, such as an invalid user, which has no terminal record.
+      else f"pending:{r.past}" if r.role == "before" and not r.next_failure
       else f"attempt:{r.past + 1}" if r.role == "failure_evidence" and r.next_outcome == "failure"
-      else f"attempt:{r.past}" if r.role == "failure_evidence" and r.next_outcome == null and r.past_outcome == "failure"
-      else f"failure:{r.past}" if r.role == "failure_evidence"
+      else f"attempt:{r.past}" if r.role in ["before", "failure_evidence"] and r.next_outcome == null and r.past_outcome == "failure"
+      else f"failure:{r.past}" if r.role in ["before", "failure_evidence"]
       else f"standalone:{r.t}:{r.m}"),
   })
-  drop _records, _touts
+  drop _records, _touts, _fevs
 
   _keys = _keyed.map(r => r.key).distinct()
   _keys = _keys.map(k => {
