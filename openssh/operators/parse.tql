@@ -66,7 +66,7 @@ let $user_child = r"(?<verbose_action>User child is on pid) %{POSINT:child_proce
 let $session_start = r"(?<verbose_action>Starting session): (?<session_type>shell|command|subsystem)(?: '(?<subsystem>[^']+)')?(?: on (?<terminal>[^ ]+))? for %{NOTSPACE:user} from %{IP:source_ip} port %{POSINT:source_port:int} id (?<session_id>[0-9]+)"
 let $session_close = r"(?<verbose_action>Close session): user %{NOTSPACE:user} from %{IP:source_ip} port %{POSINT:source_port:int} id (?<session_id>[0-9]+)"
 let $no_identification = r"(?<network_action>Did not receive identification string) from %{IP:source_ip}(?: port %{POSINT:source_port:int})?"
-let $kex_diagnostic = r"(?<network_action>kex_exchange_identification): (?<network_reason>Connection closed by remote host|client sent invalid protocol identifier .+?)(?: \[(?<phase>preauth)\])?"
+let $kex_diagnostic = r"(?:(?<network_action>kex_exchange_identification): (?<network_reason>Connection closed by remote host|client sent invalid protocol identifier .+?)|(?:error: )?(?<network_reason>(?<network_action>Bad remote protocol version identification): '.*'))(?: \[(?<phase>preauth)\])?"
 let $too_many_auth = r"(?<verb>Disconnecting authenticating user) %{NOTSPACE:user} %{IP:source_ip} port %{POSINT:source_port:int}: (?<auth_failure_reason>Too many authentication failures)(?: \[(?<phase>preauth)\])?"
 let $forward_denied = r"(?:(?<ssh_action>Received request) from %{IP:source_ip} port %{POSINT:source_port:int} to connect to host %{IP:destination_ip} port %{POSINT:destination_port:int}, but the request was denied\.|(?<ssh_action>refused local port forward): originator %{IP:source_ip} port %{POSINT:source_port:int}, target %{IP:destination_ip} port %{POSINT:destination_port:int})"
 let $certificate_refused = r#"error: Refusing certificate ID \"(?<certificate_id>[^\"]+)\" serial=(?<certificate_serial>[0-9]+) signed by %{NOTSPACE:certificate_ca_type} CA %{NOTSPACE:certificate_ca_fingerprint}: (?<auth_kind>Certificate invalid): %{GREEDYDATA:certificate_reason}"#
@@ -242,7 +242,7 @@ $openssh.template = (
     else "ssh_connection") if $openssh.ssh_action != null
   else ("authentication_timeout" if $openssh.network_action == "Timeout before authentication"
     else "penalty_drop" if $openssh.network_action == "drop connection"
-    else "kex_diagnostic" if $openssh.network_action == "kex_exchange_identification"
+    else "kex_diagnostic" if $openssh.network_action in ["kex_exchange_identification", "Bad remote protocol version identification"]
     else "read_error") if $openssh.network_action != null
   else "certificate_invalid" if $openssh.auth_kind == "Certificate invalid"
   else "missing_login_user" if $openssh.auth_kind == "Cannot find user"
