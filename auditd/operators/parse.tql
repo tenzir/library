@@ -66,40 +66,49 @@ let $families = {
 $record = $line.split("\x1d")[0].parse_grok($envelope, raw=true)
 $record._enriched = $line.split("\x1d")[1]?
 // An SELinux AVC record starts with the decision and the permissions.
-$record._avc = $record.body.parse_grok(r"^(?:avc:\s+(?<seresult>\S+)\s+\{\s*(?<seperms>.*?)\s*\}\s+for\s+(?<rest>.*)|.*)$", raw=true)
+$record._avc = $record.body.parse_grok(r"^avc:\s+(?<seresult>\S+)\s+\{\s*(?<seperms>.*?)\s*\}\s+for\s+(?<rest>.*)$", raw=true) if $record.body.starts_with("avc:") else null
 // Records of kernel subsystems such as NetLabel lead with the subsystem name.
 $record.body = ($record._avc.rest? else $record.body).replace_regex(r"^[a-z]+:\s+", "").replace_regex($encoded, "\\1\\2=\x01\\3")
 $record.body = $record.body.replace_regex($arguments, "\\1\\2=\x01\\3") if $record.type == "EXECVE" else $record.body
-$record.fields = collect_record(entries($record.body.parse_kv(field_split=r"\s+", raw=true)).map(e => [
+// Only records with marked values need the decoding pass over their fields.
+$record.fields = $record.body.parse_kv(field_split=r"\s+", raw=true)
+$record.fields = collect_record(entries($record.fields).map(e => [
   e.key,
   (e.value if not e.value.starts_with("\x01")
     else (string(e.value.slice(begin=1).decode_hex()) if e.value.slice(begin=1).match_regex($utf8)
     else e.value.slice(begin=1))),
-]))
+])) if $record.body.match_regex("\x01") else $record.fields
 // Userspace records nest their own key-value pairs, or JSON for trusted
 // applications, in a quoted `msg` field.
 $record._msg = $record.fields.msg?
 $record._json = $record._msg.parse_json(raw=true) if $record._msg.starts_with("{") else null
-$record._kv = collect_record(entries($record._msg.parse_kv(field_split=r"\s+", raw=true)).map(e => [
+$record._kv = $record._msg.parse_kv(field_split=r"\s+", raw=true) if $record._msg != null and not $record._msg.starts_with("{") else null
+$record._kv = collect_record(entries($record._kv).map(e => [
   e.key,
   (e.value if not e.value?.starts_with("\x01")
     else (string(e.value.slice(begin=1).decode_hex()) if e.value.slice(begin=1).match_regex($utf8)
     else e.value.slice(begin=1))),
-])) if not $record._msg.starts_with("{") else null
+])) if $record._msg.match_regex("\x01") else $record._kv
 // A socket address starts with its address family in host byte order. No
 // family exceeds one byte, which tells little-endian from big-endian hosts.
 // Ports and IP addresses follow in network byte order.
 $record._h = $record.fields.saddr? if $record.type == "SOCKADDR" and $record.fields.saddr?.match_regex(r"^(?:[0-9A-F]{2}){2,}$") else null
 $record._family = int($record._h.slice(begin=2, end=4) + $record._h.slice(begin=0, end=2), base=16)
 $record._family = int($record._h.slice(begin=0, end=4), base=16) if $record._family > 255 else $record._family
-$record._inet = $record._h.parse_grok(r"^(?:.{4}(?<port>.{4})(?<a>..)(?<b>..)(?<c>..)(?<d>..).*|.*)$", raw=true) if $record._family == 2 else null
-$record._inet6 = $record._h.parse_grok(r"^(?:.{4}(?<port>.{4}).{8}(?<addr>.{32}).*|.*)$", raw=true) if $record._family == 10 else null
+// String slices instead of patterns keep the decoding cheap for the many
+// records without a socket address.
+$record._port = $record._h.slice(begin=4, end=8) if $record._family in [2, 10] else null
+$record._v4 = $record._h.slice(begin=8, end=16) if $record._family == 2 else null
+$record._v6 = $record._h.slice(begin=16, end=48) if $record._family == 10 else null
 // A path that starts with a NUL byte names an abstract socket, which the
-// Linux Audit userspace prints with a leading `@`.
-$record._local = $record._h.parse_grok(r"^(?:.{4}(?<abstract>00)?(?<path>(?:[0-9A-F][1-9A-F]|[1-9A-F]0)*).*|.*)$", raw=true) if $record._family == 1 else null
+// Linux Audit userspace prints with a leading `@`. The path ends at the first
+// NUL byte.
+$record._unix = $record._h.slice(begin=4) if $record._family == 1 else null
+$record._unix_path = $record._unix.replace_regex(r"^(?:00)?((?:[0-9A-F][1-9A-F]|[1-9A-F]0)*).*$", "\\1")
 // The ENRICHED format prints the resolved socket address as a nested list of
 // pairs in braces.
-$record._resolved = $record._enriched.parse_grok(r"^(?:(?<before>.*?)\s*SADDR=\{\s*(?<inner>.*?)\s*\}\s*(?<after>.*)|(?<plain>.*))$", raw=true)
+$record._sa = $record._enriched.replace_regex(r"^.*SADDR=\{\s*(.*?)\s*\}.*$", "\\1") if $record._enriched.match_regex(r"SADDR=\{") else null
+$record._en = $record._enriched.replace_regex(r"\s*SADDR=\{[^}]*\}", "").trim()
 $record = {
   node: $record.node,
   type: $record.type,
@@ -115,19 +124,21 @@ $record = {
     proctitle: $record.fields.proctitle?.split("\x00"),
     saddr_fam: $families[$record._family.string()]? else $record._family.string(),
     laddr: (
-      [$record._inet.a?, $record._inet.b?, $record._inet.c?, $record._inet.d?].map(x => int(x, base=16).string()).join(".") if $record._inet.a? != null
-      else (ip($record._inet6.addr?.replace_regex(r"(.{4})", "\\1:").trim_end(":")).string() if $record._inet6.addr? != null
+      (int($record._v4.slice(begin=0, end=2), base=16).string() + "." + int($record._v4.slice(begin=2, end=4), base=16).string()
+        + "." + int($record._v4.slice(begin=4, end=6), base=16).string() + "." + int($record._v4.slice(begin=6, end=8), base=16).string())
+        if $record._v4.length_bytes() == 8
+      else (ip($record._v6.replace_regex(r"(.{4})", "\\1:").trim_end(":")).string() if $record._v6.length_bytes() == 32
       else null)
     ),
-    lport: (int($record._inet.port? else $record._inet6.port?, base=16)).string(),
+    lport: int($record._port, base=16).string() if $record._port.length_bytes() == 4 and ($record._v4.length_bytes() == 8 or $record._v6.length_bytes() == 32) else null,
     path: (
-      ("@" if $record._local.abstract? != null else "") + string($record._local.path.decode_hex())
-        if $record._local.path?.match_regex($utf8) and $record._local.path? != ""
+      ("@" if $record._unix.starts_with("00") else "") + string($record._unix_path.decode_hex())
+        if $record._unix_path.match_regex($utf8) and $record._unix_path != ""
       else $record.fields.path?
     ),
   }),
   enriched: drop_null_fields({
-    ...((($record._resolved.before? + " " + $record._resolved.after?) else $record._resolved.plain?).trim().parse_kv(field_split=r"\s+", raw=true)),
-    SADDR: $record._resolved.inner?.parse_kv(field_split=r"\s+", raw=true),
+    ...$record._en.parse_kv(field_split=r"\s+", raw=true),
+    SADDR: $record._sa.parse_kv(field_split=r"\s+", raw=true),
   }) if $record._enriched != null else null,
 } if $record.type != null else null
