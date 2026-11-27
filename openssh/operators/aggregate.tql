@@ -194,6 +194,7 @@ if $openssh._role == "standalone" {
     session_id: _sel.o.session_id,
     child_process_id: _child if _child != null else _sel.o.child_process_id,
     auth_failure_reason: _sel.o.auth_failure_reason,
+    source_hostname: _sel.o.source_hostname,
     template: _fail.o?.template? if _fold_close else _sel.o.template,
     activity: _sel.o.activity,
     outcome: _sel.o.outcome,
@@ -260,6 +261,14 @@ if $openssh._role == "standalone" {
   }
   $openssh.raw_data_size = $openssh.raw_data.length_bytes()
 
+  // A verdict may omit the peer that companion evidence names, such as the
+  // address of an older invalid-user record or the host name from PAM.
+  if $openssh.category == "authentication" and $openssh.source.ip == null {
+    $openssh.source = _arecs.where(r => r.o.source.ip? != null).last().o?.source? else $openssh.source
+  }
+  if $openssh.source_hostname == null {
+    $openssh.source_hostname = _arecs.map(r => r.o.source_hostname?).where(h => h != null).first()
+  }
   // A PAM verdict may omit the user named by companion evidence. Recover
   // that identity only when the attempt names exactly one user.
   if $openssh.user.name == null and $openssh.user.uid == null and _attempt_users.length() == 1 {

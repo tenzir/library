@@ -40,13 +40,13 @@ args:
 ---
 
 let $attempt = r"(?<verb>Accepted|Failed|Partial) %{NOTSPACE:method} for (?:(?<invalid>invalid user) +)?%{NOTSPACE:user} from %{IP:source_ip} port %{POSINT:source_port:int}(?: %{NOTSPACE:protocol})?(?:: %{GREEDYDATA:credential})?"
-let $invalid_user = r"(?<verb>Invalid user) +%{NOTSPACE:user} from %{IP:source_ip}(?: port %{POSINT:source_port:int})?(?: \[(?<phase>preauth)\])?"
+let $invalid_user = r"(?:(?<verb>Invalid user) +%{NOTSPACE:user} from %{IP:source_ip}(?: port %{POSINT:source_port:int})?|input_userauth_request: (?<verb>invalid user) %{NOTSPACE:user})(?: \[(?<phase>preauth)\])?"
 let $max_attempts = r"(?:error: )?(?<verb>maximum authentication attempts exceeded) for (?:(?<invalid>invalid user) )?%{NOTSPACE:user} from %{IP:source_ip} port %{POSINT:source_port:int}(?: %{NOTSPACE:protocol})?(?: \[(?<phase>preauth)\])?"
 let $session_end = r"(?<verb>Disconnected from|Connection closed by)(?: (?<user_state>(?:authenticating |invalid )?user) +%{NOTSPACE:user})? %{IP:source_ip}(?: port %{POSINT:source_port:int})?(?: \[(?<phase>preauth)\])?"
 let $received_disconnect = r"(?:error: )?(?<verb>Received disconnect) from %{IP:source_ip}(?: port %{POSINT:source_port:int})?: ?%{POSINT:disconnect_code:int}:(?: ?(?<disconnect_reason>.*?))?(?: \[(?<phase>preauth)\])?"
 let $pam_open = r"pam_unix\(sshd:session\): session (?<pam_action>opened) for user (?<user>[^ (]+)(?:\(uid=(?<user_id>[0-9]+)\))? by (?:(?<actor_user_name>[^\(]+))?\(uid=(?<actor_user_id>[0-9]+)\)"
 let $pam_close = r"pam_unix\(sshd:session\): session (?<pam_action>closed) for user %{NOTSPACE:user}"
-let $pam_unix_failure = r"pam_unix\(sshd:auth\): (?<auth_kind>authentication failure);%{GREEDYDATA:pam_context}rhost=%{IP:source_ip}(?: +user=%{NOTSPACE:user})? *"
+let $pam_unix_failure = r"pam_unix\(sshd:auth\): (?<auth_kind>authentication failure);%{GREEDYDATA:pam_context}rhost=(?:%{IP:source_ip}|(?<source_hostname>[^ ]+))(?: +user=%{NOTSPACE:user})? *"
 let $pam_failure = r"error: PAM: (?<auth_kind>Authentication failure) for %{NOTSPACE:user} from %{IP:source_ip}"
 let $postponed = r"(?<auth_kind>Postponed) %{NOTSPACE:method} for (?:(?<invalid>invalid user) +)?%{NOTSPACE:user} from %{IP:source_ip} port %{POSINT:source_port:int}(?: %{NOTSPACE:protocol})?(?: \[(?<phase>preauth)\])?"
 let $read_error = r"(?<network_action>Read error) from remote host %{IP:source_ip} port %{POSINT:source_port:int}: %{GREEDYDATA:network_reason}"
@@ -66,9 +66,9 @@ let $user_child = r"(?<verbose_action>User child is on pid) %{POSINT:child_proce
 let $session_start = r"(?<verbose_action>Starting session): (?<session_type>shell|command|subsystem)(?: '(?<subsystem>[^']+)')?(?: on (?<terminal>[^ ]+))? for %{NOTSPACE:user} from %{IP:source_ip} port %{POSINT:source_port:int} id (?<session_id>[0-9]+)"
 let $session_close = r"(?<verbose_action>Close session): user %{NOTSPACE:user} from %{IP:source_ip} port %{POSINT:source_port:int} id (?<session_id>[0-9]+)"
 let $no_identification = r"(?<network_action>Did not receive identification string) from %{IP:source_ip}(?: port %{POSINT:source_port:int})?"
-let $kex_diagnostic = r"(?:(?<network_action>kex_exchange_identification): (?<network_reason>Connection closed by remote host|client sent invalid protocol identifier .+?)|(?:error: )?(?<network_reason>(?<network_action>Bad remote protocol version identification): '.*'))(?: \[(?<phase>preauth)\])?"
-let $too_many_auth = r"(?<verb>Disconnecting authenticating user) %{NOTSPACE:user} %{IP:source_ip} port %{POSINT:source_port:int}: (?<auth_failure_reason>Too many authentication failures)(?: \[(?<phase>preauth)\])?"
-let $forward_denied = r"(?:(?<ssh_action>Received request) from %{IP:source_ip} port %{POSINT:source_port:int} to connect to host %{IP:destination_ip} port %{POSINT:destination_port:int}, but the request was denied\.|(?<ssh_action>refused local port forward): originator %{IP:source_ip} port %{POSINT:source_port:int}, target %{IP:destination_ip} port %{POSINT:destination_port:int})"
+let $kex_diagnostic = r"(?:(?:error: )?(?<network_action>kex_exchange_identification): (?<network_reason>Connection closed by remote host|client sent invalid protocol identifier .+?)|(?:error: )?(?<network_reason>(?<network_action>Bad remote protocol version identification): '.*'))(?: \[(?<phase>preauth)\])?"
+let $too_many_auth = r"(?:(?<verb>Disconnecting authenticating user) %{NOTSPACE:user} %{IP:source_ip} port %{POSINT:source_port:int}|(?<verb>Disconnecting)): (?<auth_failure_reason>Too many authentication failures)(?: for %{NOTSPACE:user})?(?: \[(?<phase>preauth)\])?"
+let $forward_denied = r"(?:(?<ssh_action>Received request)(?: from %{IP:source_ip} port %{POSINT:source_port:int})? to connect to host %{IP:destination_ip} port %{POSINT:destination_port:int}, but the request was denied\.|(?<ssh_action>refused local port forward): originator %{IP:source_ip} port %{POSINT:source_port:int}, target %{IP:destination_ip} port %{POSINT:destination_port:int})"
 let $certificate_refused = r#"error: Refusing certificate ID \"(?<certificate_id>[^\"]+)\" serial=(?<certificate_serial>[0-9]+) signed by %{NOTSPACE:certificate_ca_type} CA %{NOTSPACE:certificate_ca_fingerprint}: (?<auth_kind>Certificate invalid): %{GREEDYDATA:certificate_reason}"#
 let $pattern = "^ *(?:%{OPENSSH_ATTEMPT}|%{OPENSSH_INVALID_USER}|%{OPENSSH_MAX_ATTEMPTS}|%{OPENSSH_SESSION_END}|%{OPENSSH_RECEIVED_DISCONNECT}|%{OPENSSH_PAM_OPEN}|%{OPENSSH_PAM_CLOSE}|%{OPENSSH_PAM_UNIX_FAILURE}|%{OPENSSH_PAM_FAILURE}|%{OPENSSH_POSTPONED}|%{OPENSSH_READ_ERROR}|%{OPENSSH_AUTHENTICATION_TIMEOUT}|%{OPENSSH_PENALTY_DROP}|%{OPENSSH_CONNECTION_OPEN}|%{OPENSSH_MAXSTARTUPS_DROP}|%{OPENSSH_BANNER_ERROR}|%{OPENSSH_SERVER_LISTENING}|%{OPENSSH_SERVER_TERMINATING}|%{OPENSSH_ACCOUNT_LOCKED}|%{OPENSSH_MISSING_LOGIN_USER}|%{OPENSSH_CERTIFICATE_REFUSED}|%{OPENSSH_CERTIFICATE_INVALID}|%{OPENSSH_ACCEPTED_KEY}|%{OPENSSH_ACCEPTED_CERTIFICATE}|%{OPENSSH_USER_CHILD}|%{OPENSSH_SESSION_START}|%{OPENSSH_SESSION_CLOSE}|%{OPENSSH_KEX_DIAGNOSTIC}|%{OPENSSH_NO_IDENTIFICATION}|%{OPENSSH_TOO_MANY_AUTH}|%{OPENSSH_FORWARD_DENIED}|%{GREEDYDATA:other})$"
 let $pattern_definitions = {
@@ -124,12 +124,24 @@ let $verbs = {
     activity: "logon",
     outcome: "failure",
   },
+  // Older releases repeat the invalid user during preauthentication.
+  "invalid user": {
+    template: "invalid_user",
+    activity: "logon",
+    outcome: "failure",
+  },
   "maximum authentication attempts exceeded": {
     template: "max_auth_attempts",
     activity: "logon",
     outcome: "failure",
   },
   "Disconnecting authenticating user": {
+    template: "too_many_authentication_failures",
+    activity: "logon",
+    outcome: "failure",
+  },
+  // Older releases name only the user.
+  Disconnecting: {
     template: "too_many_authentication_failures",
     activity: "logon",
     outcome: "failure",
@@ -206,6 +218,7 @@ $openssh = {
   actor_user_name: $openssh.actor_user_name?.string(),
   actor_user_id: $openssh.actor_user_id?.string(),
   source_ip: ip($openssh.source_ip?),
+  source_hostname: $openssh.source_hostname?.string(),
   source_port: $openssh.source_port?.int(),
   destination_ip: ip($openssh.destination_ip?),
   destination_port: $openssh.destination_port?.int(),
@@ -360,6 +373,7 @@ $openssh = {
   session_id: $openssh.session_id,
   child_process_id: $openssh.child_process_id,
   auth_failure_reason: $openssh.auth_failure_reason,
+  source_hostname: $openssh.source_hostname,
   template: ("invalid_user" if ($openssh.template in ["failed", "connection_closed"]
       and ($openssh.invalid != null or $openssh.user_state == "invalid user"))
     else $openssh.template),
