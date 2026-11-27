@@ -21,18 +21,20 @@ description: |
   one OCSF event per audit event.
 
   The records of a login correlate by node and by the process that ran the PAM
-  stack, such as `sshd` or `sudo`. A credential record of a helper process
-  joins the login with the same audit session (`ses`). A failed record ends a
-  login attempt, so every failed attempt becomes an event of its own. The end of
-  a session becomes a separate event.
+  stack, such as `sshd` or `sudo`. A `CRED_ACQ` record of a helper process of
+  the same program joins the login with the same audit session (`ses`). A
+  failed record ends a login attempt, so every failed attempt becomes an event
+  of its own. The end of a session becomes a separate event.
 
   The combined event keeps the event that speaks for the login, such as
   `USER_START`, and lists the other audit events under `merged`, with their
   records and lines. `login` names the phase, `logon` or `logoff`, and the
   number, start, and end of the combined events.
 
-  Records wait in bounded event-time windows of one minute with 40 seconds of
-  tolerance, or 10 seconds without input. A login that spans a window boundary
+  Records wait in bounded event-time windows of one minute with three minutes
+  of tolerance, or 10 seconds without input. `auditd::assemble` emits events
+  out of time order, by up to about a minute when it closes several windows at
+  once, and the tolerance absorbs that. A login that spans a window boundary
   becomes two events. Records that arrive later than the tolerance are dropped
   with a warning. Other events pass through unchanged.
 args:
@@ -55,9 +57,10 @@ if $audit.records?.where(r => r.type in [...$logon, ...$logoff]).length() > 0 {
     pid: $audit._pam.fields.pid?,
     ses: $audit._pam.fields.ses? if $audit._pam.fields.ses? not in $unset else null,
     failed: ($audit._pam.fields.msg?.res? == "failed") or ($audit._pam.fields.res? == "0"),
+    exe: $audit._pam.fields.msg?.exe?,
     phase: "logoff" if $audit._pam.type in $logoff else "logon",
   }
-  window size=1min, on=$audit.time, tolerance=40s, idle_timeout=10s {
+  window size=1min, on=$audit.time, tolerance=3min, idle_timeout=10s {
     // The records of one process, and the session that it opens.
     summarize \
       _node=$audit.node,
@@ -69,22 +72,25 @@ if $audit.records?.where(r => r.type in [...$logon, ...$logoff]).length() > 0 {
         type: $audit._pam.type,
         failed: $audit._pam.failed,
         ses: $audit._pam.ses,
+        exe: $audit._pam.exe,
         event: $audit,
       })
     _ses = _items.map(i => i.ses).where(x => x != null).first()
-    _credentials = _items.where(i => not i.type.starts_with("CRED_")).length() == 0
+    _credentials = _items.where(i => i.type != "CRED_ACQ").length() == 0
+    _exe = _items.map(i => i.exe).where(x => x != null).first()
     _start = _items.map(i => i.t).min()
     // A helper process, such as the unprivileged sshd child, only acquires
-    // credentials. It joins the most recent login of the same session.
+    // credentials. It joins the most recent login of the same session by the
+    // same program.
     summarize \
       _node,
       _phase,
       _ses,
-      _groups=collect({t: _start, pid: _pid, credentials: _credentials, items: _items})
+      _groups=collect({t: _start, pid: _pid, exe: _exe, credentials: _credentials, items: _items})
     _full = _groups.where(g => not g.credentials).sort()
     _groups = _groups.map(g => {
       key: (
-        (_full.where(f => f.t <= g.t).map(f => f.pid).last() else _full.first().pid?) else g.pid
+        (_full.where(f => f.t <= g.t and f.exe == g.exe).map(f => f.pid).last() else _full.where(f => f.exe == g.exe).first().pid?) else g.pid
       ) if g.credentials and _ses != null else g.pid,
       items: g.items,
     })
