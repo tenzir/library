@@ -1,0 +1,46 @@
+---
+description: |
+  Rebuilds the `audit.log` line of a Linux Audit record from a Syslog event.
+
+  The audit dispatcher's Syslog plugin (`audisp-syslog`, application name
+  `audispd` or `audisp-syslog`) sends every record as a Syslog message. The
+  message is the native record line, with three differences that the operator
+  undoes:
+
+  - RFC 5424 events carry the text in `message`, RFC 3164 events in `content`.
+  - Forwarding through the local Syslog socket adds a leading space.
+  - In the `ENRICHED` format, the plugin replaces the `0x1D` separator before
+    the resolved values with a space. The operator puts it back before the
+    first upper-case key outside quotes, which is where the resolved values
+    start.
+
+  ```tql
+  accept_tcp "0.0.0.0:514" {
+    read_syslog
+  }
+  where app_name in auditd::$syslog_app_names
+  auditd::adapters::syslog this, line
+  auditd::ocsf::normalize line
+  ```
+
+  The plugin also forwards the end-of-event marker `EOE`, which the audit
+  daemon does not write to `audit.log`. `auditd::assemble` keeps its line in
+  `raw_data` and drops the empty record.
+
+  Configure the plugin with `name_format = HOSTNAME` in `auditd.conf`, so that
+  every record names its host. On RHEL and compatible systems, the plugin
+  comes with the `audispd-plugins` package. Raise the Syslog message size,
+  for example `$MaxMessageSize 64k` in rsyslog: rsyslog cuts longer userspace
+  records at its default of 8 KB without notice. The kernel splits long
+  `EXECVE` records itself, so they stay below that size.
+args:
+  positional:
+    - name: syslog
+      type: field
+      description: The Syslog event to read, as `read_syslog` produces it.
+    - name: line
+      type: field
+      description: The field that receives the `audit.log` line.
+---
+
+$line = ($syslog.message? else $syslog.content?).trim_start().replace_regex("^((?:[^'\"]|'[^']*'|\"[^\"]*\")*?) ([A-Z][A-Z0-9_]*=)", "\\1\x1d\\2")
