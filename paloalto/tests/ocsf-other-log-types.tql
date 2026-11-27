@@ -1,0 +1,33 @@
+---
+pre-compare: sort
+---
+
+// Synthetic PAN-OS records of further log types; every value is invented. The
+// column orders follow the PAN-OS 11.1 syslog field descriptions:
+// - Traffic without a subtype, which becomes the activity Traffic, and a
+//   Traffic start record, which opens a session with an unknown outcome.
+// - Threat `scan` and `file` records, which become Detection Findings.
+// - User-ID login and logout, IP-Tag, HIP Match, SCTP, GTP, and Tunnel
+//   Inspection records, which become Base Events with their fields in
+//   `unmapped`.
+// - Audit records of GUI, GUI operation, and critical activity commands.
+// https://docs.paloaltonetworks.com/ngfw/administration/monitoring/use-syslog-for-monitoring/syslog-field-descriptions
+from_file env("TENZIR_INPUT") {
+  read_lines
+}
+this = line.parse_syslog()
+paloalto::ocsf::normalize
+this = ocsf_cast(ocsf_derive(this))
+this = {
+  class_name: class_name,
+  activity_name: activity_name,
+  status: status,
+  severity: severity,
+  action: action?,
+  disposition: disposition?,
+  message: message?,
+  sequence: metadata.sequence?,
+  finding_title: finding_info?.title?,
+  unmapped: unmapped,
+}
+drop_null_fields

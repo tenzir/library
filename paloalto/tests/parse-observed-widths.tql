@@ -1,0 +1,25 @@
+---
+pre-compare: sort
+---
+
+// Synthetic PAN-OS records; every value is invented. There is one record for
+// each log type and number of columns that PAN-OS records in the wild have,
+// with the column order of the PAN-OS 11.1 syslog field descriptions cut to
+// that width. Records with at least the columns of the oldest documented
+// layout of their log type parse without a warning. Shorter ones, such as the
+// 46 Traffic and 42 Threat columns of releases before PAN-OS 8.1, keep the
+// `too few values` warning. A Config record without change details has one
+// value beyond its 26 columns, which stays in `excess_values`.
+// https://docs.paloaltonetworks.com/ngfw/administration/monitoring/use-syslog-for-monitoring/syslog-field-descriptions
+from_file env("TENZIR_INPUT") {
+  read_lines
+}
+content = move line
+paloalto::parse content, parsed
+this = {
+  parser: @name,
+  type: parsed.type,
+  subtype: parsed.threat_content_type? else parsed.subtype? else parsed.content_threat_type?,
+  sequence_number: parsed.sequence_number?,
+  excess_values: parsed.excess_values?,
+}
