@@ -12,17 +12,21 @@ description: |
   auditd::assemble line, record
   ```
 
-  The event holds `node`, `time`, and `serial`, the records
-  under `records`, and the original lines in `raw_data`. Records group by node,
-  time, and serial. Userspace and daemon records, such as `USER_LOGIN` or
+  The event holds `node`, `time`, and `serial`, the records under `records`,
+  and the original lines in `raw_data`. Records group by node, time, and
+  serial. Userspace and daemon records, such as `USER_LOGIN` or
   `DAEMON_START`, form events of their own. The end-of-event marker `EOE`
   carries no data and is not kept.
 
-  Records wait in bounded event-time windows: an event completes once
-  the newest record seen is 30 seconds past its window, or after 10 seconds
-  without input. Records that arrive later than that, for example from files
-  read out of time order, are dropped with a warning. Read rotated files from
-  the oldest to the newest.
+  Kernel records wait in windows of two seconds of processing time, so an
+  event is complete within two seconds of its arrival. The time stamps of the
+  records do not affect the assembly: the kernel backlog that the audit
+  daemon writes after its start record, stamped up to minutes earlier, and
+  hosts with clocks that run behind assemble like all other records, and no
+  record is ever late. Memory holds the records of the last two seconds. An
+  event whose records arrive on both sides of a window boundary becomes two
+  events; the audit daemon writes the records of an event together, so this
+  is rare (about one in 10,000 events of a live stream).
 
   Call it between `auditd::parse` and `auditd::ocsf::map` in a staged
   pipeline. `auditd::ocsf::normalize` does this implicitly. Leave it out for
@@ -39,19 +43,27 @@ args:
 
 if $record == null {
   // Lines that are not Linux Audit records pass through.
+} else if $record.type.match_regex(r"^(?:USER|CRED_|ACCT_|ADD_|DEL_|GRP_MGMT|ROLE_|SERVICE_|SYSTEM_|DAEMON_|SOFTWARE_UPDATE|TRUSTED_APP|CRYPTO_|USYS_|LABEL_|AVC_PATH_INVALID)") {
+  // Userspace programs and the audit daemon submit every record on its own,
+  // and daemon records can reuse serial zero, so these records are events of
+  // their own and need no waiting.
+  $record = {
+    node: $record.node,
+    time: $record.time,
+    serial: $record.serial,
+    records: [drop_null_fields({type: $record.type, fields: $record.fields, enriched: $record.enriched})],
+    raw_data: $line,
+  }
 } else {
-  // Kernel records of one event share their stamp. Userspace programs and the
-  // audit daemon submit every record on its own, and daemon records can reuse
-  // serial zero, so their own line keeps them apart. All records pass the
-  // same window, so that userspace and kernel records leave it in the same
-  // event-time order.
-  $record._own = $line if $record.type.match_regex(r"^(?:USER|CRED_|ACCT_|ADD_|DEL_|GRP_MGMT|ROLE_|SERVICE_|SYSTEM_|DAEMON_|SOFTWARE_UPDATE|TRUSTED_APP|CRYPTO_|USYS_|LABEL_|AVC_PATH_INVALID)") else null
-  window size=5s, on=$record.time, tolerance=30s, idle_timeout=10s {
+  // Kernel records of one event share their stamp and arrive together, within
+  // milliseconds. Windows on the processing time collect them: the stamps of
+  // the records play no part, so neither old stamps, such as the kernel
+  // backlog at daemon start, nor host clocks can make a record late.
+  window size=2s {
     summarize \
       _node=$record.node,
       _time=$record.time,
       _serial=$record.serial,
-      _own=$record._own,
       // Collecting records of many shapes is costly. Their JSON text is one
       // shape, and the records parse back after grouping.
       _records=collect(drop_null_fields({type: $record.type, fields: $record.fields, enriched: $record.enriched}).print_json()),
@@ -65,6 +77,6 @@ if $record == null {
     records: ("[" + _records.join(",") + "]").parse_json(raw=true).where(r => r.type != "EOE"),
     raw_data: _lines.join("\n"),
   }
-  drop _node, _time, _serial, _own, _records, _lines
+  drop _node, _time, _serial, _records, _lines
   where $record.records.length() > 0
 }

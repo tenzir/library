@@ -31,12 +31,11 @@ description: |
   records and lines. `login` names the phase, `logon` or `logoff`, and the
   number, start, and end of the combined events.
 
-  Records wait in bounded event-time windows of one minute with three minutes
-  of tolerance, or 10 seconds without input. `auditd::assemble` emits events
-  out of time order, by up to about a minute when it closes several windows at
-  once, and the tolerance absorbs that. A login that spans a window boundary
-  becomes two events. Records that arrive later than the tolerance are dropped
-  with a warning. Other events pass through unchanged.
+  Records wait in windows of ten seconds of processing time, so a login is
+  complete within ten seconds of its first record. A login whose records
+  arrive on both sides of a window boundary becomes two events. Memory holds
+  the login records of the last ten seconds. Other events pass through
+  unchanged.
 args:
   positional:
     - name: audit
@@ -60,7 +59,9 @@ if $audit.records?.where(r => r.type in [...$logon, ...$logoff]).length() > 0 {
     exe: $audit._pam.fields.msg?.exe?,
     phase: "logoff" if $audit._pam.type in $logoff else "logon",
   }
-  window size=1min, on=$audit.time, tolerance=3min, idle_timeout=10s {
+  // A login takes seconds. Windows of ten seconds of processing time
+  // collect its records; the stamps play no part, so none can be late.
+  window size=10s {
     // The records of one process, and the session that it opens.
     summarize \
       _node=$audit.node,
