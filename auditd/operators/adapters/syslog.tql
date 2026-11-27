@@ -20,7 +20,7 @@ description: |
   }
   where app_name in auditd::$syslog_app_names
   auditd::adapters::syslog this, line
-  auditd::ocsf::normalize line
+  auditd::ocsf::normalize line, time=timestamp
   ```
 
   The plugin also forwards the end-of-event marker `EOE`, which the audit
@@ -28,7 +28,10 @@ description: |
   `raw_data` and drops the empty record. Messages that are not audit
   records, such as the start message of the plugin, become Base Events that
   keep the text in `message` and `raw_data`, and `auditd::parse` warns about
-  them. They carry no audit stamp, so they have no `time`.
+  them. They carry no audit stamp: pass the Syslog timestamp as `time` to
+  `auditd::ocsf::normalize`, as above. The operator converts the RFC 3164
+  timestamp, which has no year and no time zone, to a time in UTC in the
+  current year.
 
   Configure the plugin with `name_format = HOSTNAME` in `auditd.conf`, so that
   every record names its host. On RHEL and compatible systems, the plugin
@@ -47,3 +50,6 @@ args:
 ---
 
 $line = ($syslog.message? else $syslog.content?).trim_start().replace_regex("^((?:[^'\"]|'[^']*'|\"[^\"]*\")*?) ([A-Z][A-Z0-9_]*=)", "\\1\x1d\\2")
+// RFC 3164 timestamps have no year and no time zone. Read them as UTC in the
+// current year, so that lines without an audit stamp get a time.
+$syslog.timestamp = $syslog.timestamp.parse_time("%b %e %H:%M:%S", reference=now()) if $syslog.content? != null and $syslog.timestamp? != null else $syslog.timestamp?

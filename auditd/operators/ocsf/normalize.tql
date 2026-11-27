@@ -30,11 +30,22 @@ args:
       description: The field that receives the OCSF event.
       type: field
       default: this
+    - name: time
+      description: |
+        The time of lines that are not Linux Audit records and have no audit
+        stamp, such as the Syslog timestamp of a forwarder's status message.
+        Records always take the time of their audit stamp.
+      type: field
+      default: null
 ---
 
 $into._line = $line
+$into._time = $time
 auditd::parse $into._line, $into._audit
 auditd::assemble $into._line, $into._audit
 auditd::aggregate $into._audit
+// Lines that are not records pass `auditd::assemble` unchanged, with their
+// time next to them.
+$into._audit = {...$into._audit, time: $into._time?} if $into._audit != null and $into._audit.records? == null else $into._audit
 auditd::ocsf::map $into._audit, $into._ocsf
 $into = $into._ocsf
