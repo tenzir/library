@@ -25,10 +25,21 @@ $ocsf.actor.process.cmd_line = $audit.proctitle?.join(" ")
 $ocsf.actor.process.working_directory = $audit.cwd
 drop $audit.proctitle?
 
-// A system call ending in `at` names a relative path from the directory
-// descriptor in its first argument. Only the special value AT_FDCWD means the
-// working directory.
-$audit._cwd = $audit.cwd if not $audit.name.ends_with("at") and not $audit.name.ends_with("at2") or $audit.syscall.a0? in ["ffffff9c", "ffffffffffffff9c"] else null
+// The `*at` system calls name a relative path from a directory descriptor
+// argument, and only the special value AT_FDCWD means the working directory.
+// The descriptor for the old name comes first; linkat and renameat take a
+// second one for the new name, symlinkat only one for the link.
+let $old_dirfd = {
+  openat: "a0", openat2: "a0", mkdirat: "a0", mknodat: "a0", unlinkat: "a0",
+  fchmodat: "a0", fchmodat2: "a0", fchownat: "a0", utimensat: "a0", futimesat: "a0",
+  readlinkat: "a0", renameat: "a0", renameat2: "a0", linkat: "a0",
+}
+let $new_dirfd = {renameat: "a2", renameat2: "a2", linkat: "a2", symlinkat: "a1"}
+let $at_fdcwd = ["ffffff9c", "ffffffffffffff9c"]
+$audit._old_fd = $old_dirfd[$audit.name]?
+$audit._new_fd = $new_dirfd[$audit.name]? else $audit._old_fd
+$audit._cwd = $audit.cwd if $audit._old_fd == null or $audit.syscall[$audit._old_fd]? in $at_fdcwd else null
+$audit._new_cwd = $audit.cwd if $audit._new_fd == null or $audit.syscall[$audit._new_fd]? in $at_fdcwd else null
 // An open call that creates the file lists it as CREATE.
 if $activity_id == 14 and $audit.paths.where(p => p.fields.nametype? == "CREATE").length() > 0 {
   $ocsf.activity_id = 1
@@ -45,12 +56,14 @@ $audit._file = (
   else $audit._other)
 )
 $audit._items = [$audit._file?.fields?.item?]
+// A created file is the new name of the call.
+$audit._file_cwd = $audit._new_cwd if $ocsf.activity_id == 1 else $audit._cwd
 if $audit._file != null {
-  auditd::ocsf::file $audit._file, $audit._cwd, $ocsf.file
+  auditd::ocsf::file $audit._file, $audit._file_cwd, $ocsf.file
 }
 $audit._mapped = [$audit._file]
 if $ocsf.activity_id == 5 and $audit._result != null {
-  auditd::ocsf::file $audit._result, $audit._cwd, $ocsf.file_result
+  auditd::ocsf::file $audit._result, $audit._new_cwd, $ocsf.file_result
   $audit._items = [...$audit._items, $audit._result?.fields?.item?]
   $audit._mapped = [$audit._file, $audit._result]
 }
@@ -60,4 +73,4 @@ $audit.paths = [
   ...$audit.paths.where(p => p.fields.item? not in $audit._items),
   ...$audit._mapped.where(p => p != null),
 ]
-drop $audit._file, $audit._result, $audit._source, $audit._other, $audit._items, $audit._mapped, $audit._cwd
+drop $audit._file, $audit._result, $audit._source, $audit._other, $audit._items, $audit._mapped, $audit._cwd, $audit._new_cwd, $audit._file_cwd, $audit._old_fd, $audit._new_fd
