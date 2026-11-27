@@ -1475,12 +1475,17 @@ $paloalto = {
   columns: $input.replace_regex(r#",\{[^{}"]*\}(,|$)"#, r#",x\1"#).replace_regex(r#""([^"]|"")*""#, "x").split(",").length(),
 }
 // Older PAN-OS versions write fewer columns than later versions, and their
-// columns are a prefix of the later ones. For most log types, records with
-// exactly the documented numbers of columns fill the missing columns with null
-// without a warning; all other short records keep the warning. Traffic
-// records gained columns in many releases, such as 115 before PAN-OS 11.1
-// added the flow type, so every Traffic record with at least the 65 columns
-// of PAN-OS 8.1 counts as an older layout.
+// columns are a prefix of the later ones. Log types gained columns in many
+// releases, and records often have widths between the documented ones, such
+// as 115 Traffic columns before PAN-OS 11.1 added the flow type, or 120 and
+// 121 Threat columns in PAN-OS 10.1 and 10.2. A record with at least the
+// columns of the oldest documented layout of its log type fills the missing
+// columns with null without a warning: 65 for Traffic and 75 for Threat, URL
+// Filtering, and Data Filtering in PAN-OS 8.1; 23 for System, 25 for IP-Tag,
+// 26 for Config, 29 for HIP Match, 32 for User-ID, 33 for Authentication, 64
+// for SCTP, 69 for Tunnel Inspection, and 83 for GTP in PAN-OS 9.1; 42 for
+// GlobalProtect and 91 for Decryption in PAN-OS 10.0. Shorter records, such as
+// from releases before PAN-OS 8.1 or truncated messages, keep the warning.
 // Source: https://docs.paloaltonetworks.com/pan-os/8-1/pan-os-admin/monitoring/use-syslog-for-monitoring/syslog-field-descriptions
 // (archived, for example at https://web.archive.org/web/2019/https://docs.paloaltonetworks.com/pan-os/8-1/pan-os-admin/monitoring/use-syslog-for-monitoring/syslog-field-descriptions/traffic-log-fields)
 // Source: https://docs.paloaltonetworks.com/pan-os/9-1/pan-os-admin/monitoring/use-syslog-for-monitoring/syslog-field-descriptions
@@ -1500,7 +1505,7 @@ match $paloalto.input.split(",", max=5)[3]? {
     @name = "paloalto.traffic"
   }
   "GLOBALPROTECT" => {
-    if $paloalto.columns in [42] {
+    if $paloalto.columns >= 42 {
       $paloalto = $paloalto.input.parse_csv(header=$globalprotect_fields, list_separator="", quotes="\"", auto_expand=true, auto_fill=true)
     } else {
       $paloalto = $paloalto.input.parse_csv(header=$globalprotect_fields, list_separator="", quotes="\"", auto_expand=true)
@@ -1511,7 +1516,7 @@ match $paloalto.input.split(",", max=5)[3]? {
     if $paloalto.columns >= 125 {
       $paloalto = $paloalto.input.parse_csv(header=$url_filtering_fields, list_separator="", quotes="\"", auto_expand=true)
     } else {
-      if $paloalto.columns in [75, 79, 111] {
+      if $paloalto.columns >= 75 {
         $paloalto = $paloalto.input.parse_csv(header=$url_filtering_fields_without_response, list_separator="", quotes="\"", auto_expand=true, auto_fill=true)
       } else {
         $paloalto = $paloalto.input.parse_csv(header=$url_filtering_fields_without_response, list_separator="", quotes="\"", auto_expand=true)
@@ -1520,7 +1525,7 @@ match $paloalto.input.split(",", max=5)[3]? {
     @name = "paloalto.url-filtering"
   }
   "DATA-FILTERING" => {
-    if $paloalto.columns in [75, 79, 111] {
+    if $paloalto.columns >= 75 {
       $paloalto = $paloalto.input.parse_csv(header=$data_filtering_fields, list_separator="", quotes="\"", auto_expand=true, auto_fill=true)
     } else {
       $paloalto = $paloalto.input.parse_csv(header=$data_filtering_fields, list_separator="", quotes="\"", auto_expand=true)
@@ -1533,7 +1538,7 @@ match $paloalto.input.split(",", max=5)[3]? {
         if $paloalto.columns >= 125 {
           $paloalto = $paloalto.input.parse_csv(header=$url_filtering_fields, list_separator="", quotes="\"", auto_expand=true)
         } else {
-          if $paloalto.columns in [75, 79, 111] {
+          if $paloalto.columns >= 75 {
             $paloalto = $paloalto.input.parse_csv(header=$url_filtering_fields_without_response, list_separator="", quotes="\"", auto_expand=true, auto_fill=true)
           } else {
             $paloalto = $paloalto.input.parse_csv(header=$url_filtering_fields_without_response, list_separator="", quotes="\"", auto_expand=true)
@@ -1542,7 +1547,7 @@ match $paloalto.input.split(",", max=5)[3]? {
         @name = "paloalto.url-filtering"
       }
       "data" | "dlp" | "dlp-non-file" => {
-        if $paloalto.columns in [75, 79, 111] {
+        if $paloalto.columns >= 75 {
           $paloalto = $paloalto.input.parse_csv(header=$data_filtering_fields, list_separator="", quotes="\"", auto_expand=true, auto_fill=true)
         } else {
           $paloalto = $paloalto.input.parse_csv(header=$data_filtering_fields, list_separator="", quotes="\"", auto_expand=true)
@@ -1550,7 +1555,7 @@ match $paloalto.input.split(",", max=5)[3]? {
         @name = "paloalto.data-filtering"
       }
       _ => {
-        if $paloalto.columns in [75, 79, 111] {
+        if $paloalto.columns >= 75 {
           $paloalto = $paloalto.input.parse_csv(header=$threat_fields, list_separator="", quotes="\"", auto_expand=true, auto_fill=true)
         } else {
           $paloalto = $paloalto.input.parse_csv(header=$threat_fields, list_separator="", quotes="\"", auto_expand=true)
@@ -1562,7 +1567,7 @@ match $paloalto.input.split(",", max=5)[3]? {
   // PAN-OS 11 writes `HIPMATCH`; the hyphenated spelling is the documented
   // log name.
   "HIP-MATCH" | "HIPMATCH" => {
-    if $paloalto.columns in [29, 31] {
+    if $paloalto.columns >= 29 {
       $paloalto = $paloalto.input.parse_csv(header=$hip_match_fields, list_separator="", quotes="\"", auto_expand=true, auto_fill=true)
     } else {
       $paloalto = $paloalto.input.parse_csv(header=$hip_match_fields, list_separator="", quotes="\"", auto_expand=true)
@@ -1570,15 +1575,23 @@ match $paloalto.input.split(",", max=5)[3]? {
     @name = "paloalto.hip-match"
   }
   "IPTAG" | "IP-TAGS" => {
-    $paloalto = $paloalto.input.parse_csv(header=$ip_tag_fields, list_separator="", quotes="\"", auto_expand=true)
+    if $paloalto.columns >= 25 {
+      $paloalto = $paloalto.input.parse_csv(header=$ip_tag_fields, list_separator="", quotes="\"", auto_expand=true, auto_fill=true)
+    } else {
+      $paloalto = $paloalto.input.parse_csv(header=$ip_tag_fields, list_separator="", quotes="\"", auto_expand=true)
+    }
     @name = "paloalto.ip-tags"
   }
   "USERID" | "USER-ID" => {
-    $paloalto = $paloalto.input.parse_csv(header=$user_id_fields, list_separator="", quotes="\"", auto_expand=true)
+    if $paloalto.columns >= 32 {
+      $paloalto = $paloalto.input.parse_csv(header=$user_id_fields, list_separator="", quotes="\"", auto_expand=true, auto_fill=true)
+    } else {
+      $paloalto = $paloalto.input.parse_csv(header=$user_id_fields, list_separator="", quotes="\"", auto_expand=true)
+    }
     @name = "paloalto.user-id"
   }
   "DECRYPTION" => {
-    if $paloalto.columns in [91] {
+    if $paloalto.columns >= 91 {
       $paloalto = $paloalto.input.parse_csv(header=$decryption_fields, list_separator="", quotes="\"", auto_expand=true, auto_fill=true)
     } else {
       $paloalto = $paloalto.input.parse_csv(header=$decryption_fields, list_separator="", quotes="\"", auto_expand=true)
@@ -1588,7 +1601,7 @@ match $paloalto.input.split(",", max=5)[3]? {
   // Tunnel Inspection records carry their lifecycle stage, `START` or `END`,
   // in the type column.
   "TUNNEL" | "TUNNEL-INSPECTION" | "START" | "END" => {
-    if $paloalto.columns in [69, 75] {
+    if $paloalto.columns >= 69 {
       $paloalto = $paloalto.input.parse_csv(header=$tunnel_inspection_fields, list_separator="", quotes="\"", auto_expand=true, auto_fill=true)
     } else {
       $paloalto = $paloalto.input.parse_csv(header=$tunnel_inspection_fields, list_separator="", quotes="\"", auto_expand=true)
@@ -1596,7 +1609,7 @@ match $paloalto.input.split(",", max=5)[3]? {
     @name = "paloalto.tunnel-inspection"
   }
   "SCTP" => {
-    if $paloalto.columns in [64] {
+    if $paloalto.columns >= 64 {
       $paloalto = $paloalto.input.parse_csv(header=$sctp_fields, list_separator="", quotes="\"", auto_expand=true, auto_fill=true)
     } else {
       $paloalto = $paloalto.input.parse_csv(header=$sctp_fields, list_separator="", quotes="\"", auto_expand=true)
@@ -1608,7 +1621,7 @@ match $paloalto.input.split(",", max=5)[3]? {
     // sequence number directly after the configuration path.
     $paloalto.parsed = $paloalto.input.parse_csv(header=$config_fields_without_details, list_separator="", quotes="\"", auto_expand=true)
     if not (($paloalto.parsed.sequence_number?.match_regex("^[0-9]+$") else false) and ($paloalto.parsed.action_flags?.match_regex("^0x[0-9A-Fa-f]+$") else false)) {
-      if $paloalto.columns in [26] {
+      if $paloalto.columns >= 26 {
         $paloalto = $paloalto.input.parse_csv(header=$config_fields, list_separator="", quotes="\"", auto_expand=true, auto_fill=true)
       } else {
         $paloalto = $paloalto.input.parse_csv(header=$config_fields, list_separator="", quotes="\"", auto_expand=true)
@@ -1620,7 +1633,7 @@ match $paloalto.input.split(",", max=5)[3]? {
   }
   // Older PAN-OS versions write `AUTH` instead of `AUTHENTICATION`.
   "AUTHENTICATION" | "AUTH" => {
-    if $paloalto.columns in [33, 46] {
+    if $paloalto.columns >= 33 {
       $paloalto = $paloalto.input.parse_csv(header=$authentication_fields, list_separator="", quotes="\"", auto_expand=true, auto_fill=true)
     } else {
       $paloalto = $paloalto.input.parse_csv(header=$authentication_fields, list_separator="", quotes="\"", auto_expand=true)
@@ -1628,7 +1641,7 @@ match $paloalto.input.split(",", max=5)[3]? {
     @name = "paloalto.authentication"
   }
   "SYSTEM" => {
-    if $paloalto.columns in [23] {
+    if $paloalto.columns >= 23 {
       $paloalto = $paloalto.input.parse_csv(header=$system_fields, list_separator="", quotes="\"", auto_expand=true, auto_fill=true)
     } else {
       $paloalto = $paloalto.input.parse_csv(header=$system_fields, list_separator="", quotes="\"", auto_expand=true)
@@ -1640,7 +1653,7 @@ match $paloalto.input.split(",", max=5)[3]? {
     @name = "paloalto.correlation"
   }
   "GTP" => {
-    if $paloalto.columns in [83, 84] {
+    if $paloalto.columns >= 83 {
       $paloalto = $paloalto.input.parse_csv(header=$gtp_fields, list_separator="", quotes="\"", auto_expand=true, auto_fill=true)
     } else {
       $paloalto = $paloalto.input.parse_csv(header=$gtp_fields, list_separator="", quotes="\"", auto_expand=true)
