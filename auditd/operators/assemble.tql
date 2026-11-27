@@ -52,7 +52,9 @@ if $record == null {
       _time=$record.time,
       _serial=$record.serial,
       _own=$record._own,
-      _records=collect(drop_null_fields({type: $record.type, fields: $record.fields, enriched: $record.enriched})),
+      // Collecting records of many shapes is costly. Their JSON text is one
+      // shape, and the records parse back after grouping.
+      _records=collect(drop_null_fields({type: $record.type, fields: $record.fields, enriched: $record.enriched}).print_json()),
       _lines=collect($line)
   }
   batch timeout=1s
@@ -60,7 +62,7 @@ if $record == null {
     node: _node,
     time: _time,
     serial: _serial,
-    records: _records.where(r => r.type != "EOE"),
+    records: ("[" + _records.join(",") + "]").parse_json(raw=true).where(r => r.type != "EOE"),
     raw_data: _lines.join("\n"),
   }
   drop _node, _time, _serial, _own, _records, _lines
