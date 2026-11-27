@@ -61,13 +61,23 @@ if $share_types[$event.tree_service?]? != null {
 }
 // The file that a command refers to has a name within the share in `name`,
 // and the share path in `path`. Its other details keep their original keys.
-if $event.referenced_file?.name? != null {
+// Without a share path, the share root has no name to report.
+if (
+  $event.referenced_file?.name? != null
+  and ($event.referenced_file.name != "<share_root>" or $event.referenced_file.path? != null)
+) {
   $ocsf.file = {
     name: $event.referenced_file.name.file_name(),
     type_id: 6 if $ocsf.share_type_id? == 2 else 1,
     path: $event.referenced_file.path? + "\\" + $event.referenced_file.name,
     size: move $event.referenced_file.size?,
     uid: move $event.referenced_file.fuid?,
+  }
+  // The pseudo name `<share_root>` denotes the share folder itself.
+  if $event.referenced_file.name == "<share_root>" {
+    $ocsf.file.name = $event.referenced_file.path.file_name()
+    $ocsf.file.type_id = 2
+    $ocsf.file.path = $event.referenced_file.path
   }
   drop $event.referenced_file.name, $event.referenced_file.path?
 }
