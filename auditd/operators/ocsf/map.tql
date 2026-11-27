@@ -144,8 +144,11 @@ if $audit.records? == null {
   $audit.paths = $audit.records.where(r => r.type == "PATH").map(r => {item: r.fields.item?.int(), ...r}).sort().map(r => collect_record(entries(r).where(e => e.key in ["fields", "enriched"] and e.value != null)))
   // Long arguments span several EXECVE records and split into fragments such
   // as `a1[0]` and `a1[1]`.
-  $audit._execve = ("{" + $audit.records.where(r => r.type == "EXECVE").map(r => r.fields.print_json().replace_regex(r"^\{|\}$", "")).where(x => x.trim() != "").join(",") + "}").parse_json(raw=true)
-  $audit._arguments = entries($audit._execve).where(e => e.key.match_regex(r"^a[0-9]+(?:\[[0-9]+\])?$")).map(e => {
+  // Merge their fields into one list of entries. The JSON round trip only
+  // concatenates the per-record lists; repeated records, such as a duplicate
+  // delivery, yield repeated entries, which `distinct` removes.
+  $audit._execve = ("[" + $audit.records.where(r => r.type == "EXECVE").map(r => entries(r.fields).print_json().replace_regex(r"^\[|\]$", "")).where(x => x.trim() != "").join(",") + "]").parse_json(raw=true).distinct()
+  $audit._arguments = $audit._execve.where(e => e.key.match_regex(r"^a[0-9]+(?:\[[0-9]+\])?$")).map(e => {
     index: e.key.replace_regex(r"^a([0-9]+).*$", "\\1").int(),
     fragment: e.key.replace_regex(r"^a[0-9]+\[([0-9]+)\]$", "\\1").int() if e.key.match_regex(r"\[") else -1,
     value: e.value,
@@ -153,7 +156,7 @@ if $audit.records? == null {
   if $audit._arguments.length() > 0 {
     $audit.arguments = $audit._arguments.map(a => a.index).distinct().sort().map(i => $audit._arguments.where(a => a.index == i).map(a => a.value).join(""))
   }
-  $audit.execve = collect_record(entries($audit._execve).where(e => not e.key.match_regex(r"^a[0-9]+(?:\[[0-9]+\])?$")))
+  $audit.execve = collect_record($audit._execve.where(e => not e.key.match_regex(r"^a[0-9]+(?:\[[0-9]+\])?$")))
   // Everything else stays in the residue, including repeated records of the
   // defining type.
   $audit.records = [
@@ -165,12 +168,13 @@ if $audit.records? == null {
   ]
   drop $audit._types, $audit._arguments, $audit._execve
 
-  // The system call name, from the ENRICHED format or the system call table
-  // of the architecture.
+  // The system call name, from the ENRICHED format, the system call table of
+  // the architecture, or the io_uring operation table.
   if $audit.syscall != null {
     $audit.name = (
       $audit.syscall_enriched.SYSCALL? else $audit.syscall_enriched.URING_OP?
         else auditd::$syscalls[$audit.syscall.arch?]?[$audit.syscall.syscall?]?
+        else auditd::$uring_ops[$audit.syscall.uring_op?]?
     )
     // A failed system call returns the negative error number.
     if $audit.syscall.success? == "no" {
