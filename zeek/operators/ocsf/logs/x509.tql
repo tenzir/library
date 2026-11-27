@@ -1,6 +1,7 @@
 ---
 description: |
-  Zeek x509.log → OCSF Base Event with the certificate fields retained.
+  Zeek x509.log → OCSF Base Event with a message that describes the
+  certificate.
 args:
   positional:
     - name: event
@@ -14,3 +15,29 @@ args:
 // A certificate log describes a certificate, not an observed connection.
 zeek::ocsf::base $event, $ocsf
 $ocsf.metadata.log_name = "x509.log"
+
+// --- OCSF: primary attributes -----------------
+
+// The message summarizes the certificate from the values that the record
+// states, such as `Certificate CN=www.example.com issued by CN=Example CA,
+// valid until 2027-01-31`. All source fields stay in `unmapped`.
+match type_kind($event.certificate?.not_valid_after?) {
+  "time" => {
+    $event._until = $event.certificate.not_valid_after.format_time("%Y-%m-%d")
+  }
+  "float" => {
+    $event._until = $event.certificate.not_valid_after.seconds().from_epoch()
+    $event._until = $event._until.format_time("%Y-%m-%d")
+  }
+  _ => {}
+}
+$event._parts = [
+  $event.certificate?.subject?,
+  f"issued by {$event.certificate.issuer}"
+    if $event.certificate?.issuer? != null,
+].where(x => x != null)
+$ocsf.message = (
+  ["Certificate", ...$event._parts].join(" ")
+  + (f", valid until {$event._until}" if $event._until? != null else "")
+)
+drop $event._until?, $event._parts
