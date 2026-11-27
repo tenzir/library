@@ -30,7 +30,8 @@ description: |
   user and system call names, after a `0x1D` separator. The parser keeps them
   separately in `enriched`.
 
-  The operator writes `null` when the line is not a Linux Audit record.
+  The operator writes `null` when the line is not a Linux Audit record, and
+  warns when a line contains audit text that it cannot parse.
 args:
   positional:
     - name: line
@@ -63,7 +64,11 @@ let $families = {
 // The parser uses expressions only. Statements such as `if` would split the
 // stream and give up the order of the records, which `auditd::assemble`
 // relies on.
-$record = $line.split("\x1d")[0].parse_grok($envelope, raw=true)
+// Forwarders can add leading whitespace.
+$record = $line.trim_start().split("\x1d")[0].parse_grok($envelope, raw=true)
+// A line with audit text that does not parse warns, through the strict
+// envelope pattern, instead of becoming an empty event without notice.
+$record._unparsed = $line.parse_grok(r"^(?:node=\S+ )?type=\S+ msg=audit\(\d+\.\d+:\d+\):.*$", raw=true) if $record.type == null and $line.match_regex(r"type=\S+ msg=audit\(") else null
 $record._enriched = $line.split("\x1d")[1]?
 // An SELinux AVC record starts with the decision and the permissions.
 $record._avc = $record.body.parse_grok(r"^avc:\s+(?<seresult>\S+)\s+\{\s*(?<seperms>.*?)\s*\}\s+for\s+(?<rest>.*)$", raw=true) if $record.body.starts_with("avc:") else null
