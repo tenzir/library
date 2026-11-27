@@ -1474,6 +1474,14 @@ $paloalto = {
   input: $input,
   columns: $input.replace_regex(r#",\{[^{}"]*\}(,|$)"#, r#",x\1"#).replace_regex(r#""([^"]|"")*""#, "x").split(",").length(),
 }
+// PAN-OS escapes a quote inside a quoted value only by doubling it, and
+// writes a backslash as it is, such as in `domain\user` or in a user agent
+// that contains `\"`. The CSV parser reads a backslash as an escape character:
+// it would turn the `\t` of `example\tom` into a tab, and `\"` can end a value
+// early and shift all later columns. Replace each backslash with a control
+// character for parsing and restore it in the values.
+// Source: https://docs.paloaltonetworks.com/ngfw/administration/monitoring/use-syslog-for-monitoring/syslog-field-descriptions/escape-sequences
+$paloalto.input = $paloalto.input.replace("\\", "\u{1}")
 // Older PAN-OS versions write fewer columns than later versions, and their
 // columns are a prefix of the later ones. Log types gained columns in many
 // releases, and records often have widths between the documented ones, such
@@ -1682,17 +1690,18 @@ if $paloalto != null {
   // Nonempty values beyond the documented columns, such as from a newer
   // PAN-OS version, stay in order in `excess_values`.
   if $paloalto.has("unnamed1") {
-    $paloalto.excess_values = $paloalto.entries().where(field => field.key.match_regex("^unnamed[0-9]+$") and field.value != null).map(field => field.value)
+    $paloalto.excess_values = $paloalto.entries().where(field => field.key.match_regex("^unnamed[0-9]+$") and field.value != null).map(field => field.value.replace("\u{1}", "\\"))
     $paloalto = $paloalto.drop_matching("^unnamed[0-9]+$")
     if $paloalto.excess_values.length() == 0 {
       drop $paloalto.excess_values
     }
   }
   // A quoted empty column, `""`, is as absent as an empty one. Some layouts
-  // pad empty numeric columns with spaces.
+  // pad empty numeric columns with spaces. Text values get their backslashes
+  // back.
   $paloalto = collect_record($paloalto.entries().map(field => [
     field.key,
-    (null if field.value.trim() == "" else field.value.trim()) if field.key in $typed_fields else (null if field.value == "" else field.value),
+    (null if field.value.trim() == "" else field.value.trim()) if field.key in $typed_fields else (null if field.value == "" else (field.value if field.key == "excess_values" else field.value.replace("\u{1}", "\\"))),
   ]))
   // PAN-OS writes times as `2026/05/29 10:11:11` without a zone, or with an
   // offset as in `2026-05-29T10:11:11.123+02:00`. A time without a zone is in
