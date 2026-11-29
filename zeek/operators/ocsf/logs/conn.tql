@@ -75,15 +75,35 @@ if $event.local_orig? != null and $event.local_resp? != null {
   }
   drop $event.local_orig, $event.local_resp
 }
-// No connection state is a status that OCSF lists, so the status names the
-// state that Zeek logged.
-if $event.conn_state? != null {
-  $ocsf.status = $event.conn_state
-  $ocsf.status_code = move $event.conn_state
-  $ocsf.status_id = 99
-} else {
-  $ocsf.status_id = 0
+// The connection state tells whether a TCP handshake completed, see
+// https://docs.zeek.org/en/master/scripts/base/protocols/conn/main.zeek.html#type-Conn::Info
+// - Success: the handshake completed, whatever happened after it. SF is a
+//   normal establishment and termination, S1 an established connection
+//   without termination, S2 and S3 an established connection with a close
+//   attempt by only one side, and RSTO and RSTR a connection that the
+//   originator or the responder reset after both sides were active.
+// - Failure: the attempt failed. S0 is a SYN without reply, and REJ a
+//   rejected attempt.
+// - Unknown: Zeek saw no handshake or only one side of it. OTH is midstream
+//   traffic, SH and RSTOS0 a SYN that the originator closed or aborted without
+//   seeing a SYN ACK, and SHR and RSTRH a SYN ACK without the SYN. UDP and
+//   ICMP have no handshake, so their states never decide the status.
+// The status code keeps the state.
+let $conn_statuses = {
+  SF: 1,
+  S1: 1,
+  S2: 1,
+  S3: 1,
+  RSTO: 1,
+  RSTR: 1,
+  S0: 2,
+  REJ: 2,
 }
+$ocsf.status_id = (
+  $conn_statuses[$event.conn_state?]? else 0
+) if $ocsf.connection_info.protocol_name? == "tcp" else 0
+$ocsf.status = ["Unknown", "Success", "Failure"][$ocsf.status_id]
+$ocsf.status_code = move $event.conn_state?
 $ocsf.traffic = {
   bytes_in: move $event.resp_bytes?,
   bytes_out: move $event.orig_bytes?,
