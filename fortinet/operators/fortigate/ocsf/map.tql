@@ -106,11 +106,26 @@ match $event.ocsf.metadata.type {
   "traffic" => { fortinet::fortigate::ocsf::logs::traffic event=$event }
   "event" => {
     match $event.ocsf.metadata.log_name {
-      "user" => { fortinet::fortigate::ocsf::logs::authentication event=$event }
+      "user" if $event.ocsf.metadata.original_event_uid in fortinet::$authentication_logids => {
+        fortinet::fortigate::ocsf::logs::authentication event=$event
+      }
       "system" if $event.fortinet.action? in ["login", "logout"] => {
         fortinet::fortigate::ocsf::logs::authentication event=$event
       }
-      "vpn" => { fortinet::fortigate::ocsf::logs::vpn event=$event }
+      "system" if $event.ocsf.metadata.original_event_uid in fortinet::$configuration_logids => {
+        fortinet::fortigate::ocsf::logs::configuration event=$event
+      }
+      "vpn" if $event.ocsf.metadata.original_event_uid not in fortinet::$vpn_certificate_logids => {
+        fortinet::fortigate::ocsf::logs::vpn event=$event
+      }
+      "vpn" => {
+        // Certificate logs describe no tunnel, but state their outcome.
+        fortinet::fortigate::ocsf::base event=$event
+        if $event.fortinet.status? in fortinet::$statuses.keys() {
+          $event.ocsf.status_id = fortinet::$statuses[move $event.fortinet.status]
+        }
+      }
+      "rest-api" => { fortinet::fortigate::ocsf::logs::rest_api event=$event }
       "endpoint" => { fortinet::fortigate::ocsf::logs::endpoint event=$event }
       "wad" => { fortinet::fortigate::ocsf::logs::wad event=$event }
       "wireless" => { fortinet::fortigate::ocsf::logs::wireless event=$event }
