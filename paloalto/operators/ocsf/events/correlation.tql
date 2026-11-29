@@ -40,7 +40,11 @@ if ($event.object_name? else $event.object_id?) != null {
 }
 // The source is the host that the correlation object reports as compromised.
 $ocsf._evidence = {src_endpoint: {ip: move $event.source_address?}}
-if $event.source_user? != null {
+// `x-fwd-for: <address>` is no user but the client address that User-ID took
+// from an X-Forwarded-For header; the original value stays in `unmapped`.
+if $event.source_user?.match_regex(r"^x-fwd-for: *[0-9A-Fa-f:.]+$") else false {
+  $ocsf._evidence.src_endpoint.intermediate_ips = [$event.source_user.replace_regex(r"^x-fwd-for: *", "").ip()]
+} else if $event.source_user? != null and not $event.source_user.starts_with("x-fwd-for:") {
   $ocsf._evidence.actor = {
     user: {
       name: $event.source_user.split("\\", max=1)[1]? else $event.source_user,

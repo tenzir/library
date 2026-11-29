@@ -13,7 +13,10 @@ args:
 ---
 
 // PAN-OS writes users as `domain\user`; OCSF splits domain and name.
-if $event.source_user? != null {
+// `x-fwd-for: <address>` is no user but a client address from an
+// X-Forwarded-For header, which becomes an intermediate address of the source
+// below; the original value stays in `unmapped`.
+if $event.source_user? != null and not $event.source_user.starts_with("x-fwd-for:") {
   $ocsf.user = {
     name: $event.source_user.split("\\", max=1)[1]? else $event.source_user,
     domain: $event.source_user.split("\\", max=1)[0] if $event.source_user.split("\\", max=1).length() == 2 else null,
@@ -37,6 +40,9 @@ if $event.public_ip? != null and $event.public_ip != 0.0.0.0 {
 } else {
   drop $event.public_ip?
   $ocsf.src_endpoint = {ip: move $event.public_ipv6?}
+}
+if $event.source_user?.match_regex(r"^x-fwd-for: *[0-9A-Fa-f:.]+$") else false {
+  $ocsf.src_endpoint.intermediate_ips = [$event.source_user.replace_regex(r"^x-fwd-for: *", "").ip()]
 }
 $ocsf.src_endpoint.hostname = move $event.machine_name?
 // GlobalProtect identifies the client host and names its operating system.
