@@ -9,7 +9,7 @@ created: 2026-11-26T01:49:47.145043Z
 Several Suricata events map more faithfully to OCSF:
 
 - SNMP and SIP messages are traffic and state their initiator; SIP no longer opens, closes, or fails connections.
-- FTP and SMB commands that OCSF lists no activity for use activity Other with the command as name, including SMB reads and writes.
+- FTP and SMB commands that OCSF lists no activity for use activity Other with the command as name, including SMB reads and writes. SMB names drop the dialect prefix, such as `CLOSE` for `SMB2_COMMAND_CLOSE`, and `command` keeps the full name.
 - Flows report Open, Close, Reset, Refuse, or Fail from their TCP state instead of Traffic.
 - Alerts no longer put the generator ID into `finding_info.analytic.algorithm`.
 - Failed SMB creates no longer report a file size of 0.
