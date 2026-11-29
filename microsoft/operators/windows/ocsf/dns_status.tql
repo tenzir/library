@@ -1,0 +1,42 @@
+---
+description: |
+  Sets the OCSF status and DNS response code of a Windows DNS client event from
+  its Win32 `QueryStatus`: NoError is Success, DNS response codes are Failure, a
+  timeout or a missing status is Unknown, and other errors are Failure.
+args:
+  positional:
+    - name: windows
+      type: field
+      description: The canonical Windows event to read the query status from.
+    - name: ocsf
+      type: field
+      description: The OCSF DNS Activity event that receives the status.
+---
+
+// Win32 encodes a DNS response code n as error 9000 + n.
+// https://learn.microsoft.com/windows/win32/debug/system-error-codes--9000-11999-
+let $rcodes = {
+  "0": {id: 0, name: "NoError"},
+  "9001": {id: 1, name: "FormError"},
+  "9002": {id: 2, name: "ServError"},
+  "9003": {id: 3, name: "NXDomain"},
+  "9004": {id: 4, name: "NotImp"},
+  "9005": {id: 5, name: "Refused"},
+  "9006": {id: 6, name: "YXDomain"},
+  "9007": {id: 7, name: "YXRRSet"},
+  "9008": {id: 8, name: "NXRRSet"},
+  "9009": {id: 9, name: "NotAuth"},
+  "9010": {id: 10, name: "NotZone"},
+  // BADSIG shares code 16 with BADVERS, which OCSF defines.
+  "9016": {id: 99, name: "BADSIG"},
+  "9017": {id: 17, name: "BADKEY"},
+  "9018": {id: 18, name: "BADTIME"},
+}
+$ocsf.rcode_id = $rcodes[$windows.EventData.QueryStatus?.string()]?.id?
+$ocsf.rcode = $rcodes[$windows.EventData.QueryStatus?.string()]?.name?
+// ERROR_TIMEOUT (1460) means that no response arrived.
+$ocsf.status_id = (
+  0 if $windows.EventData.QueryStatus?.string() in [null, "1460"]
+  else 1 if $ocsf.rcode_id == 0
+  else 2
+)
