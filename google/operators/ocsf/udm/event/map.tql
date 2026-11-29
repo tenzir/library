@@ -11,7 +11,16 @@ args:
 $event = {udm: $event, ocsf: {}}
 
 $event.ocsf.time = $event.udm.metadata.eventTimestamp? else $event.udm.metadata.collectedTimestamp?
-$event.ocsf.severity_id = 1
+// The severity comes only from the security result of the event.
+let $severity_ids = {
+  UNKNOWN_SEVERITY: 0,
+  INFORMATIONAL: 1,
+  LOW: 2,
+  MEDIUM: 3,
+  HIGH: 4,
+  CRITICAL: 5,
+}
+$event.ocsf.severity_id = $severity_ids[$event.udm.securityResult?[0]?.severity?]? else 0
 $event.ocsf.metadata = {
   product: {
     name: $event.udm.metadata.productName? else "Google SecOps UDM",
@@ -443,6 +452,30 @@ match $event.ocsf.class_uid {
       FAIL: 2,
     }
     $event.ocsf.status_id = $status_ids[$event.udm.securityResult?[0]?.action?[0]?]? else 0
+    // A challenged logon is neither done nor failed yet.
+    if $event.udm.securityResult?[0]?.action?[0]? == "CHALLENGE" {
+      $event.ocsf.status_id = 99
+      $event.ocsf.status = "CHALLENGE"
+    }
+    // UDM names the logon type as an authentication mechanism.
+    let $logon_type_ids = {
+      INTERACTIVE: 2,
+      NETWORK: 3,
+      BATCH: 4,
+      SERVICE: 5,
+      UNLOCK: 7,
+      NETWORK_CLEAR_TEXT: 8,
+      NEW_CREDENTIALS: 9,
+      REMOTE_INTERACTIVE: 10,
+      CACHED_INTERACTIVE: 11,
+      CACHED_REMOTE_INTERACTIVE: 12,
+      CACHED_UNLOCK: 13,
+    }
+    $event.ocsf.logon_type_id = (
+      ($event.udm.extensions?.auth?.mechanism? else [])
+        .map(x => $logon_type_ids[x]?)
+        .where(x => x != null)[0]?
+    )
   }
   4004 => {
     $event.ocsf.lease_dur = $event.udm.network?.dhcp?.leaseTimeSeconds?
@@ -462,6 +495,43 @@ match $event.ocsf.class_uid {
   }
   _ => {}
 }
+// Outside findings, the action of the security result is the security
+// control's decision.
+let $security_actions = {
+  ALLOW: {action_id: 1, disposition_id: 1},
+  BLOCK: {action_id: 2, disposition_id: 2},
+  QUARANTINE: {action_id: 2, disposition_id: 3},
+  ALLOW_WITH_MODIFICATION: {action_id: 4, disposition_id: 1},
+  CHALLENGE: {action_id: 99, disposition_id: 23},
+}
+$event._security_action = $security_actions[$event.udm.securityResult?[0]?.action?[0]?]?
+if $event.ocsf.category_uid != 2 and $event._security_action != null {
+  $event.ocsf.metadata.profiles = ["security_control"]
+  $event.ocsf.action_id = $event._security_action.action_id
+  $event.ocsf.disposition_id = $event._security_action.disposition_id
+  if $event.ocsf.action_id == 99 {
+    $event.ocsf.action = $event.udm.securityResult[0].action[0]
+  }
+}
+drop $event._security_action
+// UDM states the direction of a connection relative to the observer.
+if $event.ocsf.class_uid in [4001, 4002, 4003, 4004, 4008] and $event.udm.network?.direction? != null {
+  match $event.udm.network.direction {
+    "INBOUND" => {
+      $event.ocsf.connection_info.direction_id = 1
+    }
+    "OUTBOUND" => {
+      $event.ocsf.connection_info.direction_id = 2
+    }
+    "UNKNOWN_DIRECTION" => {
+      $event.ocsf.connection_info.direction_id = 0
+    }
+    _ => {
+      $event.ocsf.connection_info.direction_id = 99
+      $event.ocsf.connection_info.direction = $event.udm.network.direction
+    }
+  }
+}
 if $event.ocsf.class_uid >= 2001 and $event.ocsf.class_uid <= 2004 {
   $event.ocsf.finding_info = {
     uid: $event.udm.securityResult?[0]?.ruleId? else $event.udm.metadata.productLogId?,
@@ -469,15 +539,6 @@ if $event.ocsf.class_uid >= 2001 and $event.ocsf.class_uid <= 2004 {
     desc: $event.udm.securityResult?[0]?.description? else $event.udm.metadata.description?,
   }
   $event.ocsf.message = $event.udm.securityResult?[0]?.summary? else $event.ocsf.message?
-  let $severity_ids = {
-    UNKNOWN_SEVERITY: 0,
-    INFORMATIONAL: 1,
-    LOW: 2,
-    MEDIUM: 3,
-    HIGH: 4,
-    CRITICAL: 5,
-  }
-  $event.ocsf.severity_id = $severity_ids[$event.udm.securityResult?[0]?.severity?]? else $event.ocsf.severity_id
 }
 if $event.ocsf.class_uid == 2002 {
   if $event.udm.extensions?.vulns?.vulnerabilities? != null {
