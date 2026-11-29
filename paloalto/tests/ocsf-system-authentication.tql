@@ -1,0 +1,34 @@
+---
+pre-compare: sort
+---
+
+// Synthetic PAN-OS System records of authentications to the firewall; every
+// value is invented. The column order follows the PAN-OS 11.1 System log
+// fields; the descriptions follow the wordings of PAN-OS for local, RADIUS,
+// SAML, and Kerberos authentication. The event ID `auth-success` or
+// `auth-fail` gives the outcome of a logon. The description names the user
+// (quoted or not, `domain\user` or a principal name), the source address
+// (IPv4 or IPv6, sometimes absent), and the reason of a failure. A
+// description in another wording keeps the class and outcome without a user,
+// which `ocsf_cast` reports as missing.
+// https://docs.paloaltonetworks.com/ngfw/administration/monitoring/use-syslog-for-monitoring/syslog-field-descriptions/system-log-fields
+from_file env("TENZIR_INPUT") {
+  read_lines
+}
+this = line.parse_syslog()
+paloalto::ocsf::normalize
+this = ocsf_cast(ocsf_derive(this))
+this = {
+  class_name: class_name,
+  activity_name: activity_name,
+  status: status,
+  status_detail: status_detail?,
+  severity: severity,
+  user: user?,
+  src_endpoint: src_endpoint?,
+  dst_endpoint: dst_endpoint?,
+  message: message,
+  sequence: metadata.sequence,
+  event_id: unmapped.event_id,
+}
+drop_null_fields

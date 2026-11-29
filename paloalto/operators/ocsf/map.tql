@@ -2,12 +2,13 @@
 description: |
   Maps a structured Palo Alto Networks PAN-OS event to OCSF 1.9.
 
-  Traffic and Decryption records become Network Activity, URL Filtering records HTTP
-  Activity, Threat and Correlated Events records Detection Finding, Data
-  Filtering records Data Security Finding, Authentication records and
-  GlobalProtect logons Authentication, GlobalProtect tunnel lifecycle records
-  Tunnel Activity, and Config records Entity Management. Other parsed
-  families become OCSF Base Event records.
+  Traffic and Decryption records become Network Activity, URL Filtering
+  records HTTP Activity, Threat and Correlated Events records Detection
+  Finding, Data Filtering records Data Security Finding, Authentication
+  records, GlobalProtect logons, and System records of authentications to the
+  firewall Authentication, GlobalProtect tunnel lifecycle records Tunnel
+  Activity, and Config records Entity Management. Other parsed families become
+  OCSF Base Event records.
 
   The mapper consumes translated fields and puts the remaining PAN-OS record in
   `unmapped`. It does not choose provenance.
@@ -72,6 +73,18 @@ match $event.type? {
   }
   "AUTHENTICATION" | "AUTH" => {
     paloalto::ocsf::events::authentication $event, $ocsf
+  }
+  // System records of authentications to the firewall are logons; other
+  // System records stay Base Events.
+  "SYSTEM" => {
+    match $event.event_id? {
+      "auth-success" | "auth-fail" => {
+        paloalto::ocsf::events::system_authentication $event, $ocsf
+      }
+      _ => {
+        paloalto::ocsf::base $event, $ocsf
+      }
+    }
   }
   _ if $event.threat_content_type? in ["AUDIT", "audit"] => {
     paloalto::ocsf::events::audit $event, $ocsf
