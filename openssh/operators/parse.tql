@@ -53,7 +53,7 @@ let $read_error = r"(?<network_action>Read error) from remote host %{IP:source_i
 let $authentication_timeout = r"(?<network_action>Timeout before authentication) for connection from %{IP:source_ip} to %{IP:destination_ip}, pid = %{POSINT:connection_pid:int}"
 let $penalty_drop = r"(?<network_action>drop connection) #(?<connection_number_text>[0-9]+) from \[(?<source_ip_text>[^]]+)\]:%{POSINT:source_port:int} on \[(?<destination_ip_text>[^]]+)\]:%{POSINT:destination_port:int} penalty: %{GREEDYDATA:network_reason}"
 let $connection_open = r#"(?<ssh_action>Connection from) %{IP:source_ip} port %{POSINT:source_port:int} on %{IP:destination_ip} port %{POSINT:destination_port:int}(?: rdomain "(?<rdomain>[^"]*)")?"#
-let $maxstartups_drop = r"(?<ssh_action>drop connection) #(?<connection_number_text>[0-9]+) from \[(?<source_ip_text>[^]]+)\]:%{POSINT:source_port:int} on \[(?<destination_ip_text>[^]]+)\]:%{POSINT:destination_port:int} (?<network_reason>(?:past )?Max[Ss]tartups)"
+let $maxstartups_drop = r"(?<network_action>drop connection) #(?<connection_number_text>[0-9]+) from \[(?<source_ip_text>[^]]+)\]:%{POSINT:source_port:int} on \[(?<destination_ip_text>[^]]+)\]:%{POSINT:destination_port:int} (?<network_reason>(?:past )?Max[Ss]tartups)"
 let $banner_error = r"(?<ssh_action>banner exchange): Connection from %{IP:source_ip} port %{POSINT:source_port:int}: (?<network_reason>invalid format)(?: \[(?<phase>preauth)\])?"
 let $server_listening = r"(?<server_action>Server listening) on %{IP:listen_ip} port %{POSINT:listen_port:int}\."
 let $server_terminating = r"Received signal %{POSINT:signal:int}; (?<server_action>terminating)\."
@@ -249,11 +249,12 @@ $openssh.template = (
     else "accepted_key") if $openssh.verbose_action != null
   else ("server_listening" if $openssh.server_action == "Server listening"
     else "server_terminating") if $openssh.server_action != null
-  else ("maxstartups_drop" if $openssh.ssh_action == "drop connection"
-    else "protocol_error" if $openssh.ssh_action == "banner exchange"
+  else ("protocol_error" if $openssh.ssh_action == "banner exchange"
     else "forward_denied" if $openssh.ssh_action in ["Received request", "refused local port forward"]
     else "ssh_connection") if $openssh.ssh_action != null
   else ("authentication_timeout" if $openssh.network_action == "Timeout before authentication"
+    else "maxstartups_drop" if $openssh.network_action == "drop connection"
+      and $openssh.network_reason.match_regex("Max[Ss]tartups$")
     else "penalty_drop" if $openssh.network_action == "drop connection"
     else "kex_diagnostic" if $openssh.network_action in ["kex_exchange_identification", "Bad remote protocol version identification"]
     else "read_error") if $openssh.network_action != null
@@ -269,8 +270,7 @@ $openssh.activity = (
   "logon" if $openssh.verbose_action != null
   else ("start" if $openssh.server_action == "Server listening"
     else "stop") if $openssh.server_action != null
-  else ("refuse" if $openssh.ssh_action == "drop connection"
-      or $openssh.ssh_action in ["Received request", "refused local port forward"]
+  else ("refuse" if $openssh.ssh_action in ["Received request", "refused local port forward"]
     else "fail" if $openssh.ssh_action == "banner exchange"
     else "open") if $openssh.ssh_action != null
   else ("reset" if $openssh.network_action == "Read error" and $openssh.network_reason?.search("reset")
@@ -290,7 +290,7 @@ $openssh.outcome = (
   else (
     ("success" if $openssh.server_action == "Server listening" else null) if $openssh.server_action != null
     else (
-      ("failure" if $openssh.ssh_action in ["drop connection", "banner exchange", "Received request", "refused local port forward"]
+      ("failure" if $openssh.ssh_action in ["banner exchange", "Received request", "refused local port forward"]
         else "success") if $openssh.ssh_action != null
       else (
         ("success" if $openssh.network_action == "kex_exchange_identification"
