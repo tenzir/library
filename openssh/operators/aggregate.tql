@@ -42,11 +42,11 @@ args:
 // Authentication evidence attaches either to the next terminal outcome or to
 // the preceding successful outcome. Terminal records close an attempt.
 $openssh._role = ("before" if $openssh.template in ["accepted_certificate", "accepted_key", "partial", "postponed", "ssh_connection"]
-  else "failure_evidence" if $openssh.template in ["account_locked", "certificate_invalid", "failed", "invalid_user", "max_auth_attempts", "missing_login_user", "pam_authentication_failure"]
+  else "failure_evidence" if $openssh.template in ["account_locked", "certificate_invalid", "failed", "invalid_user", "max_auth_attempts", "missing_login_user", "pam_authentication_failure", "pam_more_failures", "pam_user_unknown"]
   else "terminal" if $openssh.template in ["accepted", "too_many_authentication_failures"]
   else "terminal" if $openssh.template == "connection_closed" and $openssh.outcome == "failure"
   else "after" if $openssh.template in ["pam_session_opened", "session_closed", "session_started", "user_child"]
-  else "network_logoff" if $openssh.template in ["received_disconnect", "disconnected"]
+  else "network_logoff" if $openssh.template in ["closing_connection", "disconnected", "received_disconnect", "transferred"]
   else "standalone")
 $openssh._terminal = $openssh._role == "terminal"
 $openssh._terminal_outcome = $openssh.outcome if $openssh._terminal else null
@@ -129,7 +129,7 @@ if $openssh._role == "standalone" {
   // pam_faillock outranks both.
   _sel = [
     _arecs.where(r => r.o.template == "account_locked").first(),
-    _arecs.where(r => not (r.o.template in ["accepted_certificate", "accepted_key", "certificate_invalid", "pam_session_opened", "partial", "received_disconnect", "postponed", "missing_login_user", "session_closed", "ssh_connection", "user_child"])).last(),
+    _arecs.where(r => not (r.o.template in ["accepted_certificate", "accepted_key", "certificate_invalid", "pam_session_opened", "partial", "received_disconnect", "postponed", "missing_login_user", "pam_more_failures", "pam_user_unknown", "session_closed", "ssh_connection", "transferred", "user_child"])).last(),
     _arecs.first(),
   ].where(c => c != null).first()
   _locked = _arecs.where(r => r.o.template == "account_locked").first() != null
@@ -202,6 +202,9 @@ if $openssh._role == "standalone" {
     session_id: _sel.o.session_id,
     child_process_id: _child if _child != null else _sel.o.child_process_id,
     auth_failure_reason: _sel.o.auth_failure_reason,
+    pam_more_failures: _arecs.map(r => r.o.pam_more_failures).where(x => x != null).first(),
+    bytes_sent: _arecs.map(r => r.o.bytes_sent).where(x => x != null).first(),
+    bytes_received: _arecs.map(r => r.o.bytes_received).where(x => x != null).first(),
     source_hostname: _sel.o.source_hostname,
     template: _fail.o?.template? if _fold_close else _sel.o.template,
     activity: _sel.o.activity,
@@ -272,7 +275,9 @@ if $openssh._role == "standalone" {
   // A verdict may omit the peer that companion evidence names, such as the
   // address of an older invalid-user record or the host name from PAM.
   if $openssh.category == "authentication" and $openssh.source.ip == null {
-    $openssh.source = _arecs.where(r => r.o.source.ip? != null).last().o?.source? else $openssh.source
+    $openssh.source = (_arecs.where(r => r.o.source.ip? != null and r.o.source.port? != null).last().o?.source?
+      else _arecs.where(r => r.o.source.ip? != null).last().o?.source?
+      else $openssh.source)
   }
   if $openssh.source_hostname == null {
     $openssh.source_hostname = _arecs.map(r => r.o.source_hostname?).where(h => h != null).first()
