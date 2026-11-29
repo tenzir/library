@@ -837,6 +837,48 @@ let $user_id_fields = [
   "cluster_name",
 ].join(",")
 
+// PAN-OS 10.0 writes two FUTURE_USE columns before the user group flags and
+// ends with the high-resolution timestamp, 35 columns that are no prefix of
+// the later layout.
+// Source: https://docs.paloaltonetworks.com/pan-os/10-0/pan-os-admin/monitoring/use-syslog-for-monitoring/syslog-field-descriptions/user-id-log-fields
+let $user_id_fields_10_0 = [
+  "future_use",
+  "receive_time",
+  "serial_number",
+  "type",
+  "threat_content_type",
+  "future_use_2",
+  "generated_time",
+  "virtual_system",
+  "source_ip",
+  "user",
+  "data_source_name",
+  "event_id",
+  "repeat_count",
+  "time_out_threshold",
+  "source_port",
+  "destination_port",
+  "data_source",
+  "data_source_type",
+  "sequence_number",
+  "action_flags",
+  "device_group_hierarchy_level_1",
+  "device_group_hierarchy_level_2",
+  "device_group_hierarchy_level_3",
+  "device_group_hierarchy_level_4",
+  "virtual_system_name",
+  "device_name",
+  "virtual_system_id",
+  "factor_type",
+  "factor_completion_time",
+  "factor_number",
+  "future_use_3",
+  "future_use_4",
+  "user_group_flags",
+  "user_by_source",
+  "high_resolution_timestamp",
+].join(",")
+
 // Source: https://docs.paloaltonetworks.com/ngfw/administration/monitoring/use-syslog-for-monitoring/syslog-field-descriptions/decryption-log-fields
 let $decryption_fields = [
   "future_use",
@@ -1490,10 +1532,12 @@ $paloalto.input = $paloalto.input.replace("\\", "\u{1}")
 // columns of the oldest documented layout of its log type fills the missing
 // columns with null without a warning: 65 for Traffic and 75 for Threat, URL
 // Filtering, and Data Filtering in PAN-OS 8.1; 23 for System, 25 for IP-Tag,
-// 26 for Config, 29 for HIP Match, 32 for User-ID, 33 for Authentication, 64
-// for SCTP, 69 for Tunnel Inspection, and 83 for GTP in PAN-OS 9.1; 42 for
-// GlobalProtect and 91 for Decryption in PAN-OS 10.0. Shorter records, such as
-// from releases before PAN-OS 8.1 or truncated messages, keep the warning.
+// 26 for Config, 29 for HIP Match, 32 for User-ID, 33 for Authentication, 36
+// for GlobalProtect, 64 for SCTP, 69 for Tunnel Inspection, and 83 for GTP in
+// PAN-OS 9.1; 91 for Decryption in PAN-OS 10.0. The 36 GlobalProtect columns
+// of PAN-OS 9.1 are the 10.0 layout without the high-resolution timestamp and
+// the gateway selection details. Shorter records, such as from releases
+// before PAN-OS 8.1 or truncated messages, keep the warning.
 // Source: https://docs.paloaltonetworks.com/pan-os/8-1/pan-os-admin/monitoring/use-syslog-for-monitoring/syslog-field-descriptions
 // (archived, for example at https://web.archive.org/web/2019/https://docs.paloaltonetworks.com/pan-os/8-1/pan-os-admin/monitoring/use-syslog-for-monitoring/syslog-field-descriptions/traffic-log-fields)
 // Source: https://docs.paloaltonetworks.com/pan-os/9-1/pan-os-admin/monitoring/use-syslog-for-monitoring/syslog-field-descriptions
@@ -1513,7 +1557,7 @@ match $paloalto.input.split(",", max=5)[3]? {
     @name = "paloalto.traffic"
   }
   "GLOBALPROTECT" => {
-    if $paloalto.columns >= 42 {
+    if $paloalto.columns >= 36 {
       $paloalto = $paloalto.input.parse_csv(header=$globalprotect_fields, list_separator="", quotes="\"", auto_expand=true, auto_fill=true)
     } else {
       $paloalto = $paloalto.input.parse_csv(header=$globalprotect_fields, list_separator="", quotes="\"", auto_expand=true)
@@ -1591,7 +1635,14 @@ match $paloalto.input.split(",", max=5)[3]? {
     @name = "paloalto.ip-tags"
   }
   "USERID" | "USER-ID" => {
-    if $paloalto.columns >= 32 {
+    // A 35-column record is in the PAN-OS 10.0 layout when its last column is
+    // the high-resolution timestamp.
+    if $paloalto.columns == 35 {
+      $paloalto.parsed = $paloalto.input.parse_csv(header=$user_id_fields_10_0, list_separator="", quotes="\"")
+    }
+    if $paloalto.parsed?.high_resolution_timestamp?.match_regex("^[0-9]{4}-") else false {
+      $paloalto = $paloalto.parsed
+    } else if $paloalto.columns >= 32 {
       $paloalto = $paloalto.input.parse_csv(header=$user_id_fields, list_separator="", quotes="\"", auto_expand=true, auto_fill=true)
     } else {
       $paloalto = $paloalto.input.parse_csv(header=$user_id_fields, list_separator="", quotes="\"", auto_expand=true)
