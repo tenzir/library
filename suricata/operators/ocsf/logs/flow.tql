@@ -14,9 +14,10 @@ args:
 // state tell how the connection went, as Zeek's connection states do:
 // - A responder that resets the connection without a SYN refused it.
 // - Any other reset resets the connection.
+// - A SYN without any answer fails the connection.
 // - Both sides closing it closes the connection, a closing side alone fails
 //   it.
-// - A connection that is still open, or only a SYN, opens a connection.
+// - A connection that is still open opens a connection.
 // Other protocols, NetFlow records, and the state `none`, which Suricata logs
 // when it tracked no TCP state, report traffic. NetFlow records describe one
 // direction only.
@@ -40,6 +41,8 @@ if $event.event_type == "netflow" {
   $event._flags_tc = int($event.tcp.tcp_flags_tc? else "00", base=16)
   $ocsf.activity_id = 5 if bit_and($event._flags_tc, 4) == 4 and bit_and($event._flags_tc, 2) == 0 else 3
   drop $event._flags_tc
+} else if $event.tcp?.syn? == true and $event.flow?.pkts_toclient? == 0 {
+  $ocsf.activity_id = 4
 } else {
   $ocsf.activity_id = $tcp_states[$event.tcp?.state?]? else 6
 }
