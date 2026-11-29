@@ -18,11 +18,28 @@ $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
 
 $ocsf.metadata.profiles = ["security_control"]
 
-// Suricata logs the priority as `severity`, from 1, the most severe, to 255.
-// Priorities from 4 on are informational.
+// Rule authors can state the severity of a signature in its metadata, such as
+// `Major`, which rates the signature more precisely than the priority of its
+// class type. Otherwise, the priority applies, which Suricata logs as
+// `severity` from 1, the most severe, to 255. The severity that isn't used
+// stays in `unmapped`.
+let $signature_severities = {
+  informational: 1,
+  minor: 2,
+  major: 4,
+  critical: 5,
+}
 let $priorities = [0, 4, 3, 2]
-$ocsf.severity_id = $priorities[$event.alert.severity]? else (1 if $event.alert.severity? >= 4 else 0)
-drop $event.alert.severity
+$event._signature_severity = $signature_severities[$event.alert.metadata?.signature_severity?[0]?.to_lower()]?
+$ocsf.severity_id = $event._signature_severity else (
+  $priorities[$event.alert.severity]? else (1 if $event.alert.severity? >= 4 else 0)
+)
+if $event._signature_severity != null {
+  drop $event.alert.metadata.signature_severity
+} else {
+  drop $event.alert.severity
+}
+drop $event._signature_severity
 
 // --- OCSF: primary attributes -----------------
 
