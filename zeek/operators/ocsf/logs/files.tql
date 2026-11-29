@@ -25,12 +25,22 @@ let $kinds = {
   "application/ocsp-request": "OCSP request",
   "application/ocsp-response": "OCSP response",
 }
-// A protocol may announce the size of the file in `total_bytes`, while
-// `seen_bytes` counts what Zeek observed.
-$event._size = $event.total_bytes? else $event.seen_bytes?
+// `seen_bytes` counts what Zeek observed, while a protocol may announce the
+// size of the file in `total_bytes`. An incomplete file names both, such as
+// `90000 of 120000 bytes`.
+if $event.seen_bytes? == null {
+  $event._size = null
+} else if (
+  $event.total_bytes? != null
+  and ($event.total_bytes > $event.seen_bytes or ($event.missing_bytes? else 0) > 0)
+) {
+  $event._size = f"{$event.seen_bytes} of {$event.total_bytes} bytes"
+} else {
+  $event._size = f"{$event.seen_bytes} bytes"
+}
 $event._details = [
   $event.mime_type?,
-  f"{$event._size} bytes" if $event._size != null,
+  $event._size,
 ].where(x => x != null)
 $event._seen = [
   $event.source?,
