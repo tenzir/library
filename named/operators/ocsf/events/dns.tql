@@ -10,6 +10,17 @@ args:
       type: field
 ---
 
+// OCSF `action_id` and `disposition_id` for the RPZ policies that BIND logs.
+// Local data and CNAME policies replace the answer.
+let $rpz_policies = {
+  PASSTHRU: {action_id: 1, disposition_id: 1},
+  NXDOMAIN: {action_id: 2, disposition_id: 2},
+  NODATA: {action_id: 2, disposition_id: 2},
+  DROP: {action_id: 2, disposition_id: 6},
+  "LOCAL-DATA": {action_id: 4, disposition_id: 99},
+  CNAME: {action_id: 4, disposition_id: 99},
+}
+
 let $rcode_ids = {
   NOERROR: 0,
   FORMERR: 1,
@@ -145,11 +156,22 @@ if $event.decision? == "denied" {
   $ocsf.rcode = "Refused"
   $ocsf.rcode_id = 5
 }
-if $event.rpz?.action? != null {
-  $ocsf.action_id = 99
-  $ocsf.action = $event.rpz.action
-  $ocsf.disposition_id = 99
-  $ocsf.disposition = $event.rpz.action
+// The RPZ action is always `rewrite`; the policy says what the rewrite does.
+// A disabled policy only logs the match and answers normally.
+if $event.rpz?.policy? != null {
+  if $event.rpz.disabled? == true {
+    $ocsf.action_id = 3
+    $ocsf.disposition_id = 17
+  } else {
+    $ocsf.action_id = $rpz_policies[$event.rpz.policy.to_upper()]?.action_id? else 99
+    $ocsf.disposition_id = $rpz_policies[$event.rpz.policy.to_upper()]?.disposition_id? else 99
+    if $ocsf.action_id == 99 {
+      $ocsf.action = $event.rpz.policy
+    }
+    if $ocsf.disposition_id == 99 {
+      $ocsf.disposition = $event.rpz.policy
+    }
+  }
 }
 if $ocsf.action_id? != null or $ocsf.disposition_id? != null {
   $ocsf.metadata.profiles = ["security_control"]
