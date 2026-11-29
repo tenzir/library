@@ -19,8 +19,11 @@ $ocsf.metadata.log_name = "x509.log"
 // --- OCSF: primary attributes -----------------
 
 // The message summarizes the certificate from the values that the record
-// states, such as `Certificate CN=www.example.com issued by CN=Example CA,
-// valid until 2027-01-31`. All source fields stay in `unmapped`.
+// states, such as `Certificate www.example.com issued by Example CA, valid
+// until 2027-01-31`. It names the common names of the subject and the issuer,
+// or the full distinguished names without one. All source fields stay in
+// `unmapped`.
+let $common_name = "^(?:.*?,)?CN=((?:\\\\.|[^,])*).*$"
 match type_kind($event.certificate?.not_valid_after?) {
   "time" => {
     $event._until = $event.certificate.not_valid_after.format_time("%Y-%m-%d")
@@ -31,13 +34,13 @@ match type_kind($event.certificate?.not_valid_after?) {
   }
   _ => {}
 }
+$event._issuer = $event.certificate?.issuer?.replace_regex($common_name, "\\1")
 $event._parts = [
-  $event.certificate?.subject?,
-  f"issued by {$event.certificate.issuer}"
-    if $event.certificate?.issuer? != null,
+  $event.certificate?.subject?.replace_regex($common_name, "\\1"),
+  f"issued by {$event._issuer}" if $event._issuer != null,
 ].where(x => x != null)
 $ocsf.message = (
   ["Certificate", ...$event._parts].join(" ")
   + (f", valid until {$event._until}" if $event._until? != null else "")
 )
-drop $event._until?, $event._parts
+drop $event._until?, $event._parts, $event._issuer
