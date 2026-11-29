@@ -52,31 +52,32 @@ if $event.fortinet.eventtime? != null {
 $event.ocsf.status_detail = move $event.fortinet.logdesc?
 
 // `severity` is present on some UTM logs; `level` appears on all logs and is
-// already captured in metadata.log_level. Use severity first, fall back to
-// level so events without an explicit severity are not silently downgraded to
-// Informational.
-if $event.fortinet.severity? != null {
-  let $severities = {
-    low: 2,
-    medium: 3,
-    high: 4,
-    critical: 5,
-  }
-  $event.ocsf.severity_id = $severities[move $event.fortinet.severity]
-} else if $event.ocsf.metadata.log_level? != null {
-  let $levels = {
-    debug: 1,
-    information: 1,
-    notice: 1,
-    warning: 3,
-    error: 4,
-    alert: 5,
-    critical: 5,
-    emergency: 6,
-  }
-  $event.ocsf.severity_id = $levels[$event.ocsf.metadata.log_level]? else 1
-} else {
-  $event.ocsf.severity_id = 1
+// already captured in metadata.log_level. Use severity first and fall back to
+// the syslog level. Without either, the severity is unknown.
+let $severities = {
+  info: 1,
+  low: 2,
+  medium: 3,
+  high: 4,
+  critical: 5,
+}
+let $levels = {
+  emergency: 5,
+  alert: 5,
+  critical: 5,
+  error: 3,
+  warning: 2,
+  notice: 1,
+  information: 1,
+  debug: 1,
+}
+$event.ocsf.severity_id = (
+  $severities[$event.fortinet.severity?]?
+  else $levels[$event.ocsf.metadata.log_level?]?
+  else 0
+)
+if $event.fortinet.severity? in $severities.keys() {
+  drop $event.fortinet.severity
 }
 
 // Host profile
