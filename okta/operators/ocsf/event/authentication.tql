@@ -32,7 +32,12 @@ let $activity_map = {
   "app.oauth2.authorize.code": 1,
   "system.push.send_factor_verify_push": 6,
 }
-$ocsf.activity_id = $activity_map[$ocsf.metadata.event_code]? else 0
+// Okta names every inbound authentication method `auth_via_<method>`.
+if $ocsf.metadata.event_code.starts_with("user.authentication.auth_via_") {
+  $ocsf.activity_id = $activity_map[$ocsf.metadata.event_code]? else 1
+} else {
+  $ocsf.activity_id = $activity_map[$ocsf.metadata.event_code]? else 99
+}
 $ocsf.category_uid = 3
 $ocsf.class_uid = 3002
 $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
@@ -42,6 +47,9 @@ if $ocsf.metadata.event_code == "application.policy.sign_on.deny_access" {
   $ocsf.status_id = 2
 } else {
   $ocsf.status_id = okta::$status_ids[$event.outcome.result?]? else 0
+  if $ocsf.status_id == 99 {
+    $ocsf.status = $event.outcome.result
+  }
 }
 match $event.outcome.result {
   "SUCCESS" | "ALLOW" => {
@@ -58,7 +66,8 @@ match $event.outcome.result {
   }
   "CHALLENGE" => {
     $ocsf.action_id = 99
-    $ocsf.disposition_id = 16
+    $ocsf.action = "CHALLENGE"
+    $ocsf.disposition_id = 23
   }
   _ => {
     $ocsf.action_id = 0
