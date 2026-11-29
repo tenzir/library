@@ -15,3 +15,4 @@ Some Windows and Entra ID events change their OCSF activity, status, or details:
 - Failed NTLM validations 4776 and Kerberos events 4768, 4769, and 4771 name the reason for their error code in `status_detail`, such as `Pre-authentication information was invalid` for `0x18`. NTLM uses the texts of Microsoft's documentation for 4776, Kerberos those of RFC 4120. `status_code` keeps the code.
 - Kerberos pre-authentication failures 4771 have activity Preauth instead of Authentication Ticket.
 - Network share access 5140 names its activity `Tree Connect` instead of `Share Access`.
+- AppLocker policy application 8001 has activity Log instead of Unknown.
