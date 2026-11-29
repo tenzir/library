@@ -1,7 +1,8 @@
 ---
 description: |
-  Maps a Windows Filtering Platform connection decision (5156, 5157) to OCSF
-  Network Activity.
+  Maps a Windows Filtering Platform event to OCSF Network Activity: a permitted
+  or blocked connection (5156, 5157), a dropped packet (5152), a permitted
+  listen (5154), or a permitted bind (5158).
 args:
   positional:
     - name: windows
@@ -29,11 +30,16 @@ $ocsf.activity_id = $activity_id
 $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
 // The firewall_rule object belongs to the security_control profile.
 $ocsf.metadata.profiles = ["host", "security_control"]
-// Windows logs a permitted connection (5156) as Audit Success and a blocked one
-// (5157) as Audit Failure.
+// Windows logs permitted events as Audit Success and blocked or dropped ones
+// as Audit Failure.
 $ocsf.action_id = $action_id
 $ocsf.disposition_id = $disposition_id
 microsoft::windows::ocsf::audit_status $windows, $ocsf
+// Packet drops, listens, and binds (5152, 5154, 5158) spell the field
+// ProcessId, connections (5156, 5157) ProcessID.
+if $windows.EventData.ProcessId? != null and $windows.EventData.ProcessID? == null {
+  $windows.EventData.ProcessID = move $windows.EventData.ProcessId
+}
 // Direction renders as text, also in the language of the host for collectors
 // that render tokens, such as Winlogbeat on German Windows.
 let $directions = {Inbound: 1, Outbound: 2, Ausgehend: 2}
@@ -47,33 +53,36 @@ if $ocsf.connection_info.direction_id != 0 {
   drop $windows.EventData.Direction
 }
 drop $windows.EventData.Protocol?
-// Windows names the local address as the source and the remote address as
-// the destination, also for inbound connections, which the remote peer
-// initiates. Microsoft's 5156 reference contradicts itself here: its field
-// descriptions call the source the address that initiated the connection, but
-// its example of an inbound connection names the listening port as the source
-// port, and its monitoring advice finds inbound connections to a local port by
-// the source port. The example matches what Windows writes. OCSF names the
-// initiator as the source.
-_local = {
+// Windows names the initiator as the source, like OCSF: the remote peer of
+// an inbound connection and the local host of an outbound one. A listen
+// (5154) names only the local address that listens, which is the destination
+// of the connections it accepts, and a bind (5158) only the local address
+// that the process binds. The interface belongs to the local endpoint.
+_source = {
   ip: null,  // An IP address; see below.
   port: int(move $windows.EventData.SourcePort?),
 }
-if $windows.EventData.InterfaceIndex? != null {
-  _local.interface_uid = move $windows.EventData.InterfaceIndex
-}
-_remote = {
+_dest = {
   ip: null,  // An IP address; see below.
   port: int(move $windows.EventData.DestPort?),
 }
-microsoft::windows::ocsf::endpoint_ip $windows.EventData.SourceAddress?, _local
-microsoft::windows::ocsf::endpoint_ip $windows.EventData.DestAddress?, _remote
-if $ocsf.connection_info.direction_id == 1 {
-  $ocsf.src_endpoint = move _remote
-  $ocsf.dst_endpoint = move _local
+microsoft::windows::ocsf::endpoint_ip $windows.EventData.SourceAddress?, _source
+microsoft::windows::ocsf::endpoint_ip $windows.EventData.DestAddress?, _dest
+if $windows.System.EventID == 5154 {
+  $ocsf.dst_endpoint = move _source
 } else {
-  $ocsf.src_endpoint = move _local
-  $ocsf.dst_endpoint = move _remote
+  $ocsf.src_endpoint = move _source
+  if _dest.ip? != null or _dest.port? != null {
+    $ocsf.dst_endpoint = move _dest
+  }
+}
+drop _source?, _dest?
+if $windows.EventData.InterfaceIndex? != null {
+  if $ocsf.connection_info.direction_id == 1 or $windows.System.EventID == 5154 {
+    $ocsf.dst_endpoint.interface_uid = move $windows.EventData.InterfaceIndex
+  } else {
+    $ocsf.src_endpoint.interface_uid = move $windows.EventData.InterfaceIndex
+  }
 }
 // The process that sends or receives the connection. Windows names its image
 // by the device path, such as `\device\harddiskvolume2\windows\system32\svchost.exe`.
@@ -96,10 +105,13 @@ if $windows.EventData.ProcessID? != null {
   }
 }
 // The filter that permitted or blocked the connection. Windows names its
-// origin, such as the name of a firewall rule, or `Unknown`.
-$ocsf.firewall_rule.uid = move $windows.EventData.FilterRTID?
-if $windows.EventData.FilterOrigin? not in [null, "Unknown"] {
-  $ocsf.firewall_rule.name = move $windows.EventData.FilterOrigin
+// origin, such as the name of a firewall rule, or `Unknown`. A run-time filter
+// ID of 0 names no filter, such as for a bind, and stays in unmapped.
+if $windows.EventData.FilterRTID? not in [null, "0"] {
+  $ocsf.firewall_rule.uid = move $windows.EventData.FilterRTID
+  if $windows.EventData.FilterOrigin? not in [null, "Unknown"] {
+    $ocsf.firewall_rule.name = move $windows.EventData.FilterOrigin
+  }
 }
 // The remote user and machine are SIDs from IPsec authentication, which stay
 // in unmapped. The NULL SID means that the connection carries no such
