@@ -25,10 +25,19 @@ $ocsf.class_uid = 4001
 $ocsf.activity_id = $activities[$event.threat_content_type?]? else 6
 $ocsf.type_uid = 400100 + ($activities[$event.threat_content_type?]? else 6)
 drop $ocsf.activity_name?
-$ocsf.status_detail = move $event.session_end_reason?
+// PAN-OS writes the session end reason `n/a` for records other than `end`
+// and `unknown` when its version doesn't record end reasons. Both state no
+// reason and stay in `unmapped`.
+if $event.session_end_reason? not in [null, "n/a", "unknown"] {
+  $ocsf.status_detail = move $event.session_end_reason
+}
 $ocsf.metadata.profiles = ["security_control"]
 $ocsf.initiator_id = 1
-$ocsf.app_name = move $event.application?
+// An application of `incomplete`, `insufficient-data`, or `not-applicable`
+// says that App-ID identified none; it stays in `unmapped`.
+if $event.application? != null and $event.application not in paloalto::$unidentified_applications {
+  $ocsf.app_name = move $event.application
+}
 paloalto::ocsf::endpoints $event, $ocsf
 // User-ID maps the source address to the user who initiated the session.
 if $ocsf.src_endpoint.owner? != null {
