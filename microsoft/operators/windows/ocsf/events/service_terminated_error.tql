@@ -1,5 +1,5 @@
 ---
-description: Service Terminated With an Error (EID 7023) → OCSF Application Lifecycle (6002, Stop/Failure)
+description: Service Terminated With an Error (EID 7023) → OCSF Windows Service Activity (201004, Stop/Failure)
 args:
   positional:
     - name: windows
@@ -10,14 +10,10 @@ args:
       type: field
 ---
 
-// The service stopped on its own with an error. The event names neither the
-// service configuration nor a process or account that caused it, which
-// Windows Service Activity requires, so it maps to a failed stop of the
-// service application.
-@name = "ocsf.application_lifecycle"
-
-$ocsf.category_uid = 6
-$ocsf.class_uid = 6002
+// The service stopped on its own with an error.
+@name = "ocsf.windows_service_activity"
+$ocsf.category_uid = 1
+$ocsf.class_uid = 201004
 $ocsf.activity_id = 4  // Stop
 $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
 $ocsf.status_id = 2  // Failure
@@ -25,10 +21,15 @@ $ocsf.status_id = 2  // Failure
 // param1 is the service display name and param2 the error, which Windows
 // writes as a token of the system message table, such as `%%21`, or as
 // its rendered message.
-$ocsf.application = {
-  name: move $windows.EventData.param1,
-  type: "Windows Service",
-}
+$ocsf.win_service = {labels: [move $windows.EventData.param1]}
+microsoft::windows::ocsf::service_key_name $windows.EventData.Binary?, $ocsf.win_service.name
 microsoft::windows::ocsf::service_error $windows.EventData.param2?, $ocsf
-// Binary holds the service key name as UTF-16 hex, such as `WinDefend`, and
-// stays in unmapped. NXLog Community Edition drops it.
+// The service control manager writes the event, so the header's process is
+// services.exe.
+$ocsf.actor = {
+  process: {
+    pid: move $windows.System.Execution.ProcessID?,
+    ptid: move $windows.System.Execution.ThreadID?,
+  },
+}
+drop $windows.System.Execution?

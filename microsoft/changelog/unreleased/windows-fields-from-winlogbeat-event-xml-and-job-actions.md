@@ -14,5 +14,5 @@ Some Windows fields change:
 - Sysmon driver loads 6 omit the actor instead of reporting an empty one.
 - Events whose mapping sets no severity take it from the Windows level: Critical is Critical, Error is Medium, and Warning is Low.
 - Service Control Manager errors of 7000 and 7023 map their Win32 error code to `status_code`, such as `2` for `%%2`, and the English text of common codes to `status_detail`.
-- Service state changes 7036 identify the service by its key name in `application.uid`, such as `Spooler`.
+- Service state changes 7036 identify the service by its key name in `win_service.name`, such as `Spooler`.
 - Microsoft Defender events keep `Product Name` in `unmapped`.
