@@ -1,6 +1,7 @@
 ---
 description: |
-  Linux Audit `ANOM_PROMISCUOUS` → OCSF Device Config State Change (5019).
+  Linux Audit `ANOM_PROMISCUOUS`, `MAC_UNLBL_ALLOW`, and `MAC_MAP_ADD` → OCSF
+  Device Config State Change (5019).
 args:
   positional:
     - name: audit
@@ -15,10 +16,14 @@ args:
 $ocsf.category_uid = 5
 $ocsf.class_uid = 5019
 $ocsf.activity_id = 1
-// The kernel reports the interface flags; IFF_PROMISC is 0x100.
-$ocsf.state_id = 2 if int($audit.record.prom?) >= 256 else 1
-$ocsf.device.interface_name = move $audit.record.dev?
-$ocsf.device.type_id = $ocsf.device.type_id? else 0
+if $audit.type == "ANOM_PROMISCUOUS" {
+  // The kernel reports the interface flags; IFF_PROMISC is 0x100.
+  $ocsf.state_id = 2 if int($audit.record.prom?) >= 256 else 1
+  $ocsf.device.interface_name = move $audit.record.dev?
+  $ocsf.device.type_id = $ocsf.device.type_id? else 0
+}
+// NetLabel records report the configuration of labeled networking, such as
+// whether the host accepts unlabeled packets, with the old and new values.
 if $audit.syscall != null {
   auditd::ocsf::actor $audit.syscall, $audit.syscall_enriched, $ocsf.actor
   $ocsf.actor.process.cmd_line = $audit.proctitle?.join(" ")

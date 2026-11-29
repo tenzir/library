@@ -1,0 +1,31 @@
+---
+description: |
+  Linux Audit `SYSTEM_BOOT`, `SYSTEM_SHUTDOWN`, and `SYSTEM_RUNLEVEL` → OCSF
+  Device Power State Activity (1011).
+args:
+  positional:
+    - name: audit
+      type: field
+      description: The prepared Linux Audit event to read.
+    - name: ocsf
+      type: field
+      description: The OCSF event to build.
+---
+
+@name = "ocsf.device_power_state_activity"
+$ocsf.category_uid = 1
+$ocsf.class_uid = 1011
+// Runlevel 0 halts the system and runlevel 6 reboots it. Other runlevels
+// switch between operating modes.
+$audit._level = $audit.record["new-level"]?
+$ocsf.activity_id = (
+  1 if $audit.type == "SYSTEM_BOOT"
+  else (2 if $audit.type == "SYSTEM_SHUTDOWN" or $audit._level == "0"
+  else (5 if $audit._level == "6"
+  else 99))
+)
+if $ocsf.activity_id == 99 {
+  $ocsf.activity_name = f"runlevel {$audit._level}"
+}
+drop $audit._level
+auditd::ocsf::actor $audit.record, $audit.record_enriched, $ocsf.actor

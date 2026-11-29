@@ -25,13 +25,18 @@ description: |
   | `ADD_GROUP`, `DEL_GROUP`, `GRP_MGMT`, group membership in `USER_MGMT` | Group Management (3006) |
   | `DAEMON_START`, `DAEMON_END`, `DAEMON_ABORT`, `DAEMON_ROTATE`, `EVENT_LISTENER`, `CONFIG_CHANGE` of `audit_enabled` | Event Log Activity (1008) |
   | `CONFIG_CHANGE` of audit rules and settings, `MAC_POLICY_LOAD`, AppArmor profile changes | Entity Management (3004) |
-  | `ANOM_PROMISCUOUS` | Device Config State Change (5019) |
+  | `ANOM_PROMISCUOUS`, `MAC_UNLBL_ALLOW`, `MAC_MAP_ADD` | Device Config State Change (5019) |
+  | `CRYPTO_SESSION` | SSH Activity (4007) |
+  | `SYSTEM_BOOT`, `SYSTEM_SHUTDOWN`, `SYSTEM_RUNLEVEL` | Device Power State Activity (1011) |
+  | `USER_ROLE_CHANGE` | Authorize Session (3003) |
   | `SERVICE_START`, `SERVICE_STOP`, `SOFTWARE_UPDATE` | Application Lifecycle (6002) |
 
   SELinux, AppArmor, and fapolicyd decisions in `AVC` and `FANOTIFY` records
   add the OCSF Security Control profile to the event of their system call.
   Records of other types, and security module records without a system call,
-  become OCSF Base Events.
+  become OCSF Base Events. Free text of `USER` records, AppArmor status
+  messages, and the description of `TRUSTED_APP` records become their
+  `message`.
 
   The operator consumes the source event: what it maps becomes OCSF, and what it
   cannot map becomes `unmapped` inside the OCSF event, with the records that the
@@ -52,7 +57,8 @@ description: |
   - A system call that fails sets `status_id` to Failure, the return value to
     `status_code`, and the error name to `status_detail`.
   - Audit rule keys become `metadata.labels`.
-  - Linux Audit records state no severity, so `severity_id` is Unknown.
+  - Linux Audit records state no severity, so `severity_id` is Unknown, except
+    for `TRUSTED_APP` records that report a level.
   - The `ENRICHED` log format resolves user, group, and system call names; the
     mapping uses them for the user and group names.
 args:
@@ -259,8 +265,14 @@ if $audit.records? == null {
   auditd::ocsf::events::event_log_activity $audit, $ocsf
 } else if $audit.type in ["CONFIG_CHANGE", "MAC_POLICY_LOAD"] or ($audit.type == "AVC" and $audit.record.apparmor? == "STATUS" and $audit.record.operation?.starts_with("profile_")) {
   auditd::ocsf::events::entity_management $audit, $ocsf
-} else if $audit.type == "ANOM_PROMISCUOUS" {
+} else if $audit.type in ["ANOM_PROMISCUOUS", "MAC_UNLBL_ALLOW", "MAC_MAP_ADD"] {
   auditd::ocsf::events::device_config_state_change $audit, $ocsf
+} else if $audit.type == "CRYPTO_SESSION" {
+  auditd::ocsf::events::ssh_activity $audit, $ocsf
+} else if $audit.type in ["SYSTEM_BOOT", "SYSTEM_SHUTDOWN", "SYSTEM_RUNLEVEL"] {
+  auditd::ocsf::events::device_power_state_activity $audit, $ocsf
+} else if $audit.type == "USER_ROLE_CHANGE" {
+  auditd::ocsf::events::authorize_session $audit, $ocsf
 } else if $audit.type in ["SERVICE_START", "SERVICE_STOP", "SOFTWARE_UPDATE"] {
   auditd::ocsf::events::application_lifecycle $audit, $ocsf
 } else {
@@ -271,6 +283,22 @@ if $audit.records? == null {
   // Programs can submit free text to the audit log.
   if $audit.type == "USER" {
     $ocsf.message = move $audit.record.text?
+  }
+  // AppArmor reports its status at boot, such as `AppArmor Filesystem
+  // Enabled`.
+  if $audit.type == "AVC" and $audit.record.apparmor? == "STATUS" {
+    $ocsf.message = move $audit.record.info?
+  }
+  // Trusted applications can submit JSON with a description and a level,
+  // whose fields the parser reads like key-value pairs.
+  if $audit.type == "TRUSTED_APP" {
+    $ocsf.message = move $audit.record.description?
+    $ocsf.severity_id = {
+      EMERG: 5, EMERGENCY: 5, ALERT: 5, CRITICAL: 5, CRIT: 5,
+      ERROR: 3, ERR: 3,
+      WARN: 2, WARNING: 2,
+      NOTICE: 1, INFO: 1, DEBUG: 1,
+    }[$audit.record.level?.to_upper()]? else 0
   }
 }
 

@@ -1,6 +1,7 @@
 ---
 description: |
-  Combines the PAM and login records of one login into one event.
+  Combines the PAM and login records of one login, and the key records of
+  one SSH connection, into one event.
 
   A login through PAM leaves several audit events: the credential check
   (`USER_AUTH`), the account check (`USER_ACCT`), the credentials (`CRED_ACQ`,
@@ -34,8 +35,13 @@ description: |
   Records wait in windows of ten seconds of processing time, so a login is
   complete within ten seconds of its first record. A login whose records
   arrive on both sides of a window boundary becomes two events. Memory holds
-  the login records of the last ten seconds. Other events pass through
-  unchanged.
+  the login records of the last ten seconds.
+
+  sshd reports the keys of an SSH connection in two `CRYPTO_SESSION` records,
+  one per direction. The operator combines the two records of the same node,
+  process, and operation (`start` or `destroy`) within the same ten-second
+  window into one event, with the second record under `merged`. Other events
+  pass through unchanged.
 args:
   positional:
     - name: audit
@@ -43,7 +49,7 @@ args:
       description: The assembled Linux Audit event to update in place.
 ---
 
-let $logon = ["USER_AUTH", "USER_ACCT", "CRED_ACQ", "CRED_REFR", "LOGIN", "USER_ROLE_CHANGE", "USER_START", "USER_LOGIN", "USER_ERR"]
+let $logon = ["USER_AUTH", "USER_ACCT", "CRED_ACQ", "CRED_REFR", "LOGIN", "USER_START", "USER_LOGIN", "USER_ERR"]
 let $logoff = ["USER_END", "CRED_DISP", "USER_LOGOUT"]
 let $unset = ["4294967295", "-1"]
 
@@ -120,7 +126,7 @@ if $audit.records?.where(r => r.type in [...$logon, ...$logoff]).length() > 0 {
   }
   unroll _attempts
   // The event that speaks for the login, in order of preference.
-  _order = ["USER_START", "USER_LOGIN", "USER_AUTH", "USER_ERR", "USER_ACCT", "LOGIN", "CRED_ACQ", "CRED_REFR", "USER_ROLE_CHANGE"] if _phase == "logon" else ["USER_END", "USER_LOGOUT", "CRED_DISP"]
+  _order = ["USER_START", "USER_LOGIN", "USER_AUTH", "USER_ERR", "USER_ACCT", "LOGIN", "CRED_ACQ", "CRED_REFR"] if _phase == "logon" else ["USER_END", "USER_LOGOUT", "CRED_DISP"]
   _speaker = [
     ..._attempts.where(i => i.failed and i.type in ["USER_LOGIN", "USER_ERR", "USER_AUTH", "USER_ACCT", "USER_START"]),
     ..._order.map(o => _attempts.where(i => i.type == o).first()).where(i => i != null),
@@ -142,4 +148,26 @@ if $audit.records?.where(r => r.type in [...$logon, ...$logoff]).length() > 0 {
     }),
   }
   drop $audit._pam, _node, _phase, _key, _items, _attempts, _order, _speaker
+} else if $audit.records?.first().type? == "CRYPTO_SESSION" {
+  // sshd reports the keys of a connection once per direction, from the same
+  // process and with the same operation, within milliseconds.
+  $audit._ssh = {
+    pid: $audit.records.first().fields.pid?,
+    op: $audit.records.first().fields.msg?.op?,
+  }
+  window size=10s {
+    summarize \
+      _node=$audit.node,
+      _pid=$audit._ssh.pid,
+      _op=$audit._ssh.op,
+      _items=collect({t: $audit.time, s: $audit.serial, event: $audit})
+  }
+  batch timeout=1s
+  _items = _items.sort()
+  $audit = {
+    ..._items.first().event,
+    raw_data: _items.map(i => i.event.raw_data).join("\n"),
+    merged: _items.slice(begin=1).map(i => {time: i.t, serial: i.s, records: i.event.records}),
+  }
+  drop $audit._ssh, _node, _pid, _op, _items
 }
