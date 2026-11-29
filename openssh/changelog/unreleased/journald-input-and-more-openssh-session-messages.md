@@ -13,3 +13,7 @@ The OpenSSH normalization covers more inputs and messages:
 - `Bad remote protocol version identification` errors become Network Activity Fail events.
 - Older message forms no longer become Base Events: `error: kex_exchange_identification: …`, `Disconnecting: Too many authentication failures for <user>`, `input_userauth_request: invalid user <user>`, and forward requests without an originator.
 - A PAM failure with a host name in `rhost` sets `src_endpoint.hostname`.
+- `pam_unix(sshd:auth): check pass; user unknown`, `pam_faillock(sshd:auth): User unknown`, and `PAM N more authentication failures` join the failed login.
+- `Transferred: sent N, received N bytes` and `Closing connection` become SSH Activity Close with `traffic.bytes_in` and `traffic.bytes_out`.
+- `fatal: Write failed: …` becomes Network Activity Reset or Fail.
+- A login keeps the failed methods and keys, partial credentials, and a refused certificate (`certificate`) from all of its records.
