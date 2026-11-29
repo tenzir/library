@@ -96,6 +96,28 @@ match $ocsf.activity_id {
 if $event.reason?.match_regex("^network .+: no free leases$") == true {
   $ocsf.status_id = 2
 }
+// The server refuses a request for an address on another network or for a
+// lease it does not know.
+if $event.template? == "dhcprequest" and $event.reason?.match_regex("^(wrong network|unknown lease .+)\\.$") == true {
+  $ocsf.status_id = 2
+}
+// The server releases only a lease it knows.
+if $event.template? == "dhcprelease" {
+  match $event.lease?.status? {
+    "found" => {
+      $ocsf.status_id = 1
+    }
+    "not found" => {
+      $ocsf.status_id = 2
+    }
+    _ => {}
+  }
+}
+// The server discards a relayed message without the relayed client message.
+if $event.template? == "relay_forward_missing_message" {
+  $ocsf.status_id = 2
+  $event.status_text = f"missing {$event.missing_option} option."
+}
 
 $ocsf.status_detail = $event.reason? else $event.status_text?
 drop $event.reason?, $event.status_text?
