@@ -173,10 +173,9 @@ match ($event.udm.metadata.eventType? else "GENERIC_EVENT") {
       WIN_EXPIRED: 9,
     }
     $event.ocsf.activity_id = $dhcp_activity_ids[($event.udm.network?.dhcp?.type? else "").to_upper()]? else 0
-    if $event.ocsf.activity_id == 0 {
-      @name = "ocsf.network_activity"
-      $event.ocsf.class_uid = 4001
-      $event.ocsf.activity_id = 6
+    if $event.ocsf.activity_id == 0 and $event.udm.network?.dhcp?.type? != null {
+      $event.ocsf.activity_id = 99
+      $event.ocsf.activity_name = $event.udm.network?.dhcp?.type?
     }
   }
   "NETWORK_HTTP" => {
@@ -195,10 +194,9 @@ match ($event.udm.metadata.eventType? else "GENERIC_EVENT") {
       PATCH: 9,
     }
     $event.ocsf.activity_id = $http_activity_ids[($event.udm.network?.http?.method? else "").to_upper()]? else 0
-    if $event.ocsf.activity_id == 0 {
-      @name = "ocsf.network_activity"
-      $event.ocsf.class_uid = 4001
-      $event.ocsf.activity_id = 6
+    if $event.ocsf.activity_id == 0 and $event.udm.network?.http?.method? != null {
+      $event.ocsf.activity_id = 99
+      $event.ocsf.activity_name = $event.udm.network?.http?.method?
     }
   }
   "NETWORK_FTP" => {
@@ -220,10 +218,9 @@ match ($event.udm.metadata.eventType? else "GENERIC_EVENT") {
       RNTO: 5,
     }
     $event.ocsf.activity_id = $ftp_activity_ids[($event.udm.network?.ftp?.command? else "").to_upper()]? else 0
-    if $event.ocsf.activity_id == 0 {
-      @name = "ocsf.network_activity"
-      $event.ocsf.class_uid = 4001
-      $event.ocsf.activity_id = 6
+    if $event.ocsf.activity_id == 0 and $event.udm.network?.ftp?.command? != null {
+      $event.ocsf.activity_id = 99
+      $event.ocsf.activity_name = $event.udm.network?.ftp?.command?
     }
   }
   "NETWORK_SMTP" | "EMAIL_TRANSACTION" => {
@@ -288,6 +285,9 @@ match ($event.udm.metadata.eventType? else "GENERIC_EVENT") {
   }
 }
 
+if $event.ocsf.activity_id == 99 and $event.ocsf.activity_name? == null {
+  $event.ocsf.activity_name = $event.udm.metadata.eventType?
+}
 $event.ocsf.type_uid = $event.ocsf.class_uid * 100 + $event.ocsf.activity_id
 
 if $event.ocsf.category_uid in [4, 6] or $event.ocsf.class_uid == 3002 {
@@ -411,14 +411,38 @@ match $event.ocsf.class_uid {
     $event.ocsf.http_request.user_agent = $event.udm.network?.http?.userAgent?
     $event.ocsf.http_request.url.url_string = $event.udm.target?.url?
     $event.ocsf.http_response.code = $event.udm.network?.http?.responseCode?
+    $event.ocsf.status_id = 0
+    if $event.ocsf.http_response.code != null {
+      if $event.ocsf.http_response.code >= 100 and $event.ocsf.http_response.code < 400 {
+        $event.ocsf.status_id = 1
+      } else if $event.ocsf.http_response.code >= 400 and $event.ocsf.http_response.code < 600 {
+        $event.ocsf.status_id = 2
+      }
+    }
   }
   4003 => {
     $event.ocsf.query.hostname = $event.udm.network?.dns?.questions?[0]?.name? else $event.udm.target?.hostname?
     $event.ocsf.query.type = $event.udm.network?.dns?.questions?[0]?.type?
     $event.ocsf.rcode_id = $event.udm.network?.dns?.responseCode?
+    $event.ocsf.status_id = 0
+    if $event.ocsf.rcode_id != null {
+      $event.ocsf.status_id = 1 if $event.ocsf.rcode_id == 0 else 2
+      // The OCSF enum has no values 12-15 and none above 25.
+      if $event.ocsf.rcode_id > 25 or ($event.ocsf.rcode_id >= 12 and $event.ocsf.rcode_id <= 15) {
+        $event.ocsf.rcode = string($event.ocsf.rcode_id)
+        $event.ocsf.rcode_id = 99
+      }
+    }
   }
   3002 => {
     $event.ocsf.service.name = $event.udm.target?.application? else $event.udm.metadata.productName?
+    let $status_ids = {
+      ALLOW: 1,
+      ALLOW_WITH_MODIFICATION: 1,
+      BLOCK: 2,
+      FAIL: 2,
+    }
+    $event.ocsf.status_id = $status_ids[$event.udm.securityResult?[0]?.action?[0]?]? else 0
   }
   4004 => {
     $event.ocsf.lease_dur = $event.udm.network?.dhcp?.leaseTimeSeconds?

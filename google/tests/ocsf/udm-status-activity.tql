@@ -1,0 +1,86 @@
+---
+pre-compare: sort
+---
+
+// Invented UDM events; field names follow the Google SecOps UDM field list.
+// https://cloud.google.com/chronicle/docs/reference/udm-field-list
+from {
+  metadata: {eventTimestamp: 2026-02-01T08:00:00Z, eventType: "USER_LOGIN", productLogId: "login-allow"},
+  principal: {ip: [192.0.2.10]},
+  target: {application: "portal", user: {userid: "alice"}},
+  securityResult: [{action: ["ALLOW"]}],
+}, {
+  metadata: {eventTimestamp: 2026-02-01T08:01:00Z, eventType: "USER_LOGIN", productLogId: "login-block"},
+  principal: {ip: [192.0.2.11]},
+  target: {application: "portal", user: {userid: "bob"}},
+  securityResult: [{action: ["BLOCK"]}],
+}, {
+  metadata: {eventTimestamp: 2026-02-01T08:02:00Z, eventType: "USER_LOGIN", productLogId: "login-challenge"},
+  principal: {ip: [192.0.2.12]},
+  target: {application: "portal", user: {userid: "carol"}},
+  securityResult: [{action: ["CHALLENGE"]}],
+}, {
+  metadata: {eventTimestamp: 2026-02-01T08:03:00Z, eventType: "NETWORK_HTTP", productLogId: "http-propfind"},
+  principal: {ip: [192.0.2.20]},
+  target: {ip: [198.51.100.80], url: "https://files.example/dav/"},
+  network: {http: {method: "PROPFIND", responseCode: 207}},
+}, {
+  metadata: {eventTimestamp: 2026-02-01T08:04:00Z, eventType: "NETWORK_HTTP", productLogId: "http-no-method"},
+  principal: {ip: [192.0.2.21]},
+  target: {ip: [198.51.100.80], url: "https://files.example/missing"},
+  network: {http: {responseCode: 404}},
+}, {
+  metadata: {eventTimestamp: 2026-02-01T08:05:00Z, eventType: "NETWORK_HTTP", productLogId: "http-error"},
+  principal: {ip: [192.0.2.22]},
+  target: {ip: [198.51.100.80], url: "https://files.example/"},
+  network: {http: {method: "GET", responseCode: 503}},
+}, {
+  metadata: {eventTimestamp: 2026-02-01T08:06:00Z, eventType: "NETWORK_HTTP", productLogId: "http-no-response"},
+  principal: {ip: [192.0.2.23]},
+  target: {ip: [198.51.100.80], url: "https://files.example/"},
+  network: {http: {method: "POST"}},
+}, {
+  metadata: {eventTimestamp: 2026-02-01T08:07:00Z, eventType: "NETWORK_DHCP", productLogId: "dhcp-leasequery"},
+  principal: {ip: [192.0.2.30]},
+  target: {ip: [192.0.2.1]},
+  network: {dhcp: {type: "LEASEQUERY"}},
+}, {
+  metadata: {eventTimestamp: 2026-02-01T08:08:00Z, eventType: "NETWORK_DHCP", productLogId: "dhcp-no-type"},
+  principal: {ip: [192.0.2.31]},
+  target: {ip: [192.0.2.1]},
+}, {
+  metadata: {eventTimestamp: 2026-02-01T08:09:00Z, eventType: "NETWORK_FTP", productLogId: "ftp-mkd"},
+  principal: {ip: [192.0.2.40]},
+  target: {ip: [198.51.100.21]},
+  network: {ftp: {command: "MKD"}},
+}, {
+  metadata: {eventTimestamp: 2026-02-01T08:10:00Z, eventType: "NETWORK_DNS", productLogId: "dns-nxdomain"},
+  principal: {ip: [192.0.2.50]},
+  target: {ip: [198.51.100.53]},
+  network: {dns: {questions: [{name: "missing.example", type: "A"}], responseCode: 3}},
+}, {
+  metadata: {eventTimestamp: 2026-02-01T08:11:00Z, eventType: "NETWORK_DNS", productLogId: "dns-unassigned-rcode"},
+  principal: {ip: [192.0.2.51]},
+  target: {ip: [198.51.100.53]},
+  network: {dns: {questions: [{name: "odd.example", type: "A"}], responseCode: 13}},
+}, {
+  metadata: {eventTimestamp: 2026-02-01T08:12:00Z, eventType: "NETWORK_DNS", productLogId: "dns-no-response"},
+  principal: {ip: [192.0.2.52]},
+  target: {ip: [198.51.100.53]},
+  network: {dns: {questions: [{name: "slow.example", type: "A"}]}},
+}, {
+  metadata: {eventTimestamp: 2026-02-01T08:13:00Z, eventType: "FILE_COPY", productLogId: "file-copy"},
+  principal: {hostname: "host.example"},
+  target: {file: {fullPath: "/srv/example/report.txt"}},
+}, {
+  metadata: {eventTimestamp: 2026-02-01T08:14:00Z, eventType: "GROUP_MODIFICATION", productLogId: "group-mod"},
+  principal: {user: {userid: "admin"}},
+  target: {group: {groupDisplayName: "Example Team"}},
+}, {
+  metadata: {eventTimestamp: 2026-02-01T08:15:00Z, eventType: "SERVICE_START", productLogId: "service-start"},
+  principal: {hostname: "host.example"},
+}
+google::ocsf::from_udm
+this = ocsf_cast(this)
+select uid=metadata.original_event_uid, class_uid, activity_id, activity_name?,
+  status_id?, rcode_id?, rcode?, http_response?
