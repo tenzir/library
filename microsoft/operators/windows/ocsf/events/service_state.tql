@@ -48,6 +48,22 @@ $ocsf.application = {
   name: move $windows.EventData.param1,
   type: "Windows Service",
 }
+// The display name in param1 depends on the language of the system, such as
+// `Sekundäre Anmeldung` for `seclogon` on German Windows, whereas the service
+// key name in Binary does not, so it identifies the service. The key names of
+// services are ASCII, which UTF-16LE writes as one byte and a zero byte per
+// character. Binary keeps the state code and stays in unmapped.
+_binary = $windows.EventData.Binary?.to_upper()
+if (_binary else "").match_regex(r"^(?:[0-7][0-9A-F]00)+2F00(?:3[0-9]00)+0000$") {
+  $ocsf.application.uid = (
+    _binary
+      .replace_regex(r"^((?:[0-7][0-9A-F]00)+)2F00(?:3[0-9]00)+0000$", r"\1")
+      .replace_regex(r"([0-9A-F]{2})00", r"\1")
+      .decode_hex()
+      .string()
+  )
+}
+drop _binary
 // The service control manager performs the state transitions and writes the
 // event, so the header's process is services.exe. The event names no caller.
 $ocsf.actor = {
@@ -57,4 +73,5 @@ $ocsf.actor = {
   },
 }
 drop $windows.System.Execution?
-// Binary stays in unmapped. NXLog Community Edition drops it.
+// Binary stays in unmapped. NXLog Community Edition drops it, so its events
+// have no service key name.
