@@ -567,6 +567,161 @@ if $event.ocsf.category_uid == 6 and $event.udm.target?.resource? != null {
   })]
 }
 
+// UDM fields without an OCSF attribute stay in `unmapped`. The mapping reads
+// only the first element of some lists, such as addresses and file names, so
+// a list with further elements stays whole.
+if $event.ocsf.class_uid != 0 {
+  $event.rest = $event.udm
+  drop $event.rest.metadata.eventTimestamp?, $event.rest.metadata.collectedTimestamp?,
+    $event.rest.metadata.productName?, $event.rest.metadata.vendorName?,
+    $event.rest.metadata.productVersion?, $event.rest.metadata.productLogId?,
+    $event.rest.metadata.description?, $event.rest.metadata.eventType?
+  if $event.ocsf.category_uid in [4, 6] or $event.ocsf.class_uid == 3002 {
+    drop $event.rest.principal.hostname?, $event.rest.principal.port?,
+      $event.rest.target.hostname?, $event.rest.target.port?
+    if $event.udm.principal?.ip?.length() == 1 {
+      drop $event.rest.principal.ip
+    }
+    if $event.udm.principal?.mac?.length() == 1 {
+      drop $event.rest.principal.mac
+    }
+    if $event.udm.target?.ip?.length() == 1 {
+      drop $event.rest.target.ip
+    }
+    if $event.udm.target?.mac?.length() == 1 {
+      drop $event.rest.target.mac
+    }
+  }
+  if $event.ocsf.category_uid == 1 {
+    drop $event.rest.principal.hostname?
+    if $event.udm.principal?.ip?.length() == 1 {
+      drop $event.rest.principal.ip
+    }
+    if $event.udm.principal?.mac?.length() == 1 {
+      drop $event.rest.principal.mac
+    }
+  }
+  if $event.ocsf.category_uid in [1, 3] {
+    drop $event.rest.principal.user.userDisplayName?, $event.rest.principal.user.userid?
+  }
+  drop $event.rest.target.user.userDisplayName?, $event.rest.target.user.userid?,
+    $event.rest.target.group.groupDisplayName?, $event.rest.target.group.productObjectId?
+  if $event.ocsf.category_uid == 1 and $event.udm.principal?.process? != null {
+    if $event.ocsf.actor?.process?.pid? != null {
+      drop $event.rest.principal.process.pid
+    }
+    drop $event.rest.principal.process.commandLine?, $event.rest.principal.process.file.fullPath?
+    if $event.udm.principal.process.file?.names?.length() == 1 {
+      drop $event.rest.principal.process.file.names
+    }
+  }
+  if $event.ocsf.class_uid in [1005, 1007] and $event.udm.target?.process? != null {
+    if $event.ocsf.process?.pid? != null {
+      drop $event.rest.target.process.pid
+    }
+    if $event.ocsf.class_uid == 1007 {
+      drop $event.rest.target.process.commandLine?
+    } else {
+      drop $event.rest.target.process.file.sha256?
+    }
+    drop $event.rest.target.process.file.fullPath?
+    if $event.udm.target.process.file?.names?.length() == 1 {
+      drop $event.rest.target.process.file.names
+    }
+  }
+  drop $event.rest.target.file.fullPath?, $event.rest.target.file.size?,
+    $event.rest.target.file.createTime?, $event.rest.target.file.lastModificationTime?,
+    $event.rest.target.file.lastAccessTime?, $event.rest.target.file.sha256?
+  if $event.udm.target?.file?.names?.length() == 1 {
+    drop $event.rest.target.file.names
+  }
+  drop $event.rest.network.sentBytes?, $event.rest.network.receivedBytes?,
+    $event.rest.network.totalBytes?, $event.rest.network.sentPackets?,
+    $event.rest.network.receivedPackets?, $event.rest.network.sessionId?
+  if $event.udm.network?.ipProtocol? in ["ICMP", "TCP", "UDP"] {
+    drop $event.rest.network.ipProtocol
+  }
+  if $event.ocsf.connection_info?.direction_id? != null {
+    drop $event.rest.network.direction
+  }
+  match $event.ocsf.class_uid {
+    4002 => {
+      drop $event.rest.network.http.method?, $event.rest.network.http.userAgent?,
+        $event.rest.network.http.responseCode?, $event.rest.target.url?
+    }
+    4003 => {
+      drop $event.rest.network.dns.responseCode?
+      if $event.udm.network?.dns?.questions?.length() == 1 {
+        $event._question = $event.udm.network.dns.questions[0]
+        drop $event._question.name?, $event._question.type?
+        $event.rest.network.dns.questions = [$event._question] if $event._question != {} else null
+        drop $event._question
+      }
+    }
+    3002 => {
+      drop $event.rest.target.application?
+      if $event.udm.extensions?.auth?.mechanism?.length() == 1 and $event.ocsf.logon_type_id? != null {
+        drop $event.rest.extensions.auth.mechanism
+      }
+    }
+    4004 => {
+      drop $event.rest.network.dhcp.type?, $event.rest.network.dhcp.leaseTimeSeconds?
+    }
+    4008 => {
+      drop $event.rest.network.ftp.command?
+    }
+    4009 => {
+      drop $event.rest.network.email.from?, $event.rest.network.email.mailId?,
+        $event.rest.network.email.to?
+      if $event.udm.network?.email?.subject?.length() == 1 {
+        drop $event.rest.network.email.subject
+      }
+    }
+    _ => {}
+  }
+  if $event.ocsf.category_uid == 6 and $event.udm.target?.resource? != null {
+    drop $event.rest.target.resource.name?, $event.rest.target.resource.productObjectId?
+    if $event.udm.target.resource.resourceSubtype? != null {
+      drop $event.rest.target.resource.resourceSubtype
+    } else {
+      drop $event.rest.target.resource.resourceType?
+    }
+  }
+  // The first security result gives the severity and, outside findings, the
+  // action. Findings also take their rule and summary from it.
+  if $event.udm.securityResult?[0]? != null {
+    $event._result = $event.udm.securityResult[0]
+    drop $event._result.severity?
+    if $event.ocsf.action_id? != null or $event.ocsf.class_uid == 3002 and $event.ocsf.status_id? != 0 {
+      if $event._result.action?.length() == 1 {
+        drop $event._result.action
+      }
+    }
+    if $event.ocsf.category_uid == 2 {
+      drop $event._result.ruleId?, $event._result.ruleName?, $event._result.summary?,
+        $event._result.description?
+    }
+    $event.rest.securityResult = concatenate(
+      [$event._result] if $event._result != {} else [],
+      $event.udm.securityResult.slice(begin=1),
+    )
+    if $event.rest.securityResult == [] {
+      drop $event.rest.securityResult
+    }
+    drop $event._result
+  }
+  // Drop the containers that are empty now.
+  $event.rest = $event.rest.drop_null_fields()
+  replace $event.rest, what={}, with=null
+  $event.rest = $event.rest.drop_null_fields()
+  replace $event.rest, what={}, with=null
+  $event.rest = $event.rest.drop_null_fields()
+  replace $event.rest, what={}, with=null
+  if $event.rest != {} {
+    $event.ocsf.unmapped = $event.rest
+  }
+}
+
 if $event.ocsf.class_uid == 0 {
   $event = {...$event.ocsf, unmapped: $event.udm}
 } else {

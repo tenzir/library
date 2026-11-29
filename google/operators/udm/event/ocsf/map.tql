@@ -418,6 +418,32 @@ if (($event.ocsf.class_uid? else 0) >= 2001 and ($event.ocsf.class_uid? else 0) 
   })]
 }
 
+// The security decision becomes the action of the security result. An
+// authentication without one states its outcome instead, like UDM logins.
+let $security_actions = {
+  "1": "ALLOW",
+  "2": "BLOCK",
+  "4": "ALLOW_WITH_MODIFICATION",
+}
+$event.security_action = (
+  "QUARANTINE" if $event.ocsf.action_id? == 2 and $event.ocsf.disposition_id? == 3
+  else "CHALLENGE" if $event.ocsf.disposition_id? == 23 or $event.ocsf.action? == "CHALLENGE"
+  else $security_actions[$event.ocsf.action_id?.string()]?
+)
+if $event.security_action == null and $event.ocsf.class_uid? == 3002 {
+  $event.security_action = (
+    "ALLOW" if $event.ocsf.status_id? == 1
+    else "BLOCK" if $event.ocsf.status_id? == 2
+    else "CHALLENGE" if $event.ocsf.status? == "CHALLENGE"
+  )
+}
+if $event.security_action != null {
+  $event.udm.securityResult = concatenate(
+    [{...($event.udm.securityResult?[0]? else {}), action: [$event.security_action]}],
+    ($event.udm.securityResult? else []).slice(begin=1),
+  )
+}
+
 if $event.ocsf.vulnerabilities? != null {
   let $vulnerability_severities = {
     CRITICAL: "CRITICAL",
