@@ -15,20 +15,30 @@ let $activity_ids = {
   logoff: 2,
   preauth: 6,
 }
+// The status detail repeats sshd's wording without the variable parts.
+let $status_details = {
+  account_locked: "Account temporarily locked",
+  connection_closed: "Connection closed by authenticating user",
+  invalid_user: "Invalid user",
+  max_auth_attempts: "maximum authentication attempts exceeded",
+  missing_login_user: "Cannot find user",
+  pam_authentication_failure: "Authentication failure",
+  pam_more_failures: "Authentication failure",
+  pam_user_unknown: "User unknown",
+  too_many_authentication_failures: "Too many authentication failures",
+}
+let $method_verbs = {
+  accepted: "Accepted",
+  failed: "Failed",
+  partial: "Partial",
+  postponed: "Postponed",
+}
 @name = "ocsf.authentication"
 
-if $openssh.template in [
-  "account_locked",
-  "connection_closed",
-  "failed",
-  "invalid_user",
-  "max_auth_attempts",
-  "missing_login_user",
-  "pam_authentication_failure",
-  "too_many_authentication_failures",
-] {
-  $openssh.failure_reason = $openssh.template
-}
+$openssh._status_detail = (
+  f"{$method_verbs[$openssh.template]} {$openssh.method}" if $method_verbs[$openssh.template]? != null
+    and $openssh.method? != null
+  else $status_details[$openssh.template]?)
 
 $ocsf.category_uid = 3
 $ocsf.class_uid = 3002
@@ -59,9 +69,10 @@ if $openssh.destination?.ip? != null {
 if $openssh.destination?.port? != null {
   $ocsf.dst_endpoint.port = move $openssh.destination.port?
 }
-if $openssh.failure_reason? != null {
-  $ocsf.status_detail = move $openssh.failure_reason
+if $openssh._status_detail != null {
+  $ocsf.status_detail = $openssh._status_detail
 }
+drop $openssh._status_detail
 if $openssh.certificate_error? != null {
   $ocsf.status_detail = move $openssh.certificate_error
 }
@@ -71,6 +82,10 @@ if $openssh.disconnect_code? != null {
 }
 if $openssh.disconnect_reason? != null {
   $ocsf.status_detail = move $openssh.disconnect_reason
+}
+// The status detail can already name the reason for too many failures.
+if $openssh.auth_failure_reason? == $ocsf.status_detail? {
+  drop $openssh.auth_failure_reason?
 }
 if $openssh.session? != null {
   $ocsf.session = {
