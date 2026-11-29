@@ -86,8 +86,10 @@ if $event.local_orig? != null and $event.local_resp? != null {
 //   rejected attempt.
 // - Unknown: Zeek saw no handshake or only one side of it. OTH is midstream
 //   traffic, SH and RSTOS0 a SYN that the originator closed or aborted without
-//   seeing a SYN ACK, and SHR and RSTRH a SYN ACK without the SYN. UDP and
-//   ICMP have no handshake, so their states never decide the status.
+//   seeing a SYN ACK, and SHR and RSTRH a SYN ACK without the SYN.
+// UDP has no handshake. A UDP flow succeeds when Zeek saw both directions
+// (SF), and has no known outcome when it saw one direction only, such as S0
+// or SHR. ICMP states never decide the status.
 // The status code keeps the state.
 let $conn_statuses = {
   SF: 1,
@@ -101,7 +103,9 @@ let $conn_statuses = {
 }
 $ocsf.status_id = (
   $conn_statuses[$event.conn_state?]? else 0
-) if $ocsf.connection_info.protocol_name? == "tcp" else 0
+) if $ocsf.connection_info.protocol_name? == "tcp" else (
+  1 if $event.conn_state? == "SF" else 0
+) if $ocsf.connection_info.protocol_name? == "udp" else 0
 $ocsf.status = ["Unknown", "Success", "Failure"][$ocsf.status_id]
 $ocsf.status_code = move $event.conn_state?
 $ocsf.traffic = {
