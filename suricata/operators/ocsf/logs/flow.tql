@@ -64,7 +64,31 @@ if $event.flow? != null {
     end_time: move $event.netflow.end?,
   }
 }
-$ocsf.status_id = 1 if $ocsf.status_detail? == "established" else 0
+// A TCP connection succeeded when its handshake completed: Suricata saw it
+// established, or saw both sides close it after the responder answered with a
+// SYN. It failed when the responder refused it, or never answered a SYN.
+// A sensor that sees only one direction of the traffic logs every connection
+// without answer, so it reports successful connections as failed. A reset, a
+// half-closed connection, and a closed connection whose handshake Suricata
+// didn't see tell no outcome. Other protocols succeed when they got an answer.
+// NetFlow records describe one direction only.
+if $event.event_type == "netflow" {
+  $ocsf.status_id = 0
+} else if $event.tcp? != null {
+  $event._flags_tc = int($event.tcp.tcp_flags_tc? else "00", base=16)
+  if $ocsf.activity_id == 5 {
+    $ocsf.status_id = 2
+  } else if $event.tcp.syn? == true and $ocsf.traffic?.packets_in? == 0 {
+    $ocsf.status_id = 2
+  } else if ($ocsf.activity_id == 1 and $ocsf.status_detail? == "established") or ($ocsf.activity_id == 2 and bit_and($event._flags_tc, 2) == 2) {
+    $ocsf.status_id = 1
+  } else {
+    $ocsf.status_id = 0
+  }
+  drop $event._flags_tc
+} else {
+  $ocsf.status_id = 1 if $ocsf.status_detail? == "established" else 0
+}
 
 // --- Finalize ---------------------------------
 
