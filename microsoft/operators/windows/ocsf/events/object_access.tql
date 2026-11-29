@@ -15,6 +15,17 @@ $ocsf.category_uid = 1
 // may also fail. The Keywords field carries the audit outcome.
 microsoft::windows::ocsf::audit_status $windows, $ocsf
 $ocsf.access_mask = int($windows.EventData.AccessMask, base=16)
+// EID 4663 names the performed access rights in AccessList, one per line. A
+// single right gives the activity, and any other combination stays Other,
+// named by the rights. File System and Registry Key Activity have no access
+// list, so the rights stay in unmapped.
+if (
+  $windows.System.EventID == 4663
+    and $windows.EventData.ObjectType in ["File", "Key"]
+    and $windows.EventData.AccessList? != null
+) {
+  $windows.access_list = (move $windows.EventData.AccessList).trim().split_regex(r"\s*[\r\n\t]\s*")
+}
 
 $ocsf.actor = {
   user: {
@@ -42,11 +53,23 @@ match $windows.EventData.ObjectType {
   "File" => {
     @name = "ocsf.file_activity"
     $ocsf.class_uid = 1001
+    // File access rights by mask: ReadData, WriteData, AppendData, DELETE,
+    // ReadAttributes, WriteAttributes, WRITE_DAC, WRITE_OWNER, and READ_CONTROL.
+    let $file_activity_ids = {
+      "1": 2,  // Read
+      "2": 3,  // Update
+      "4": 3,  // Update
+      "65536": 4,  // Delete
+      "128": 8,  // Get Attributes
+      "256": 6,  // Set Attributes
+      "262144": 7,  // Set Security
+      "524288": 7,  // Set Security
+      "131072": 9,  // Get Security
+    }
     if $windows.System.EventID == 4656 {
       $ocsf.activity_id = 14  // Open
     } else {
-      $ocsf.activity_id = 99
-      $ocsf.activity_name = "Access"
+      $ocsf.activity_id = $file_activity_ids[$ocsf.access_mask.string()]? else 99
     }
     $ocsf.file = {
       path: move $windows.EventData.ObjectName,
@@ -57,8 +80,23 @@ match $windows.EventData.ObjectType {
   "Key" => {
     @name = "ocsf.registry_key_activity"
     $ocsf.class_uid = 201001
-    $ocsf.activity_id = 99
-    $ocsf.activity_name = "Open" if $windows.System.EventID == 4656 else "Access"
+    // Registry key access rights by mask: Query key value, Set key value,
+    // Create sub-key, Enumerate sub-keys, DELETE, WRITE_DAC, and WRITE_OWNER.
+    let $key_activity_ids = {
+      "1": 2,  // Read
+      "2": 3,  // Modify
+      "4": 3,  // Modify
+      "8": 2,  // Read
+      "65536": 4,  // Delete
+      "262144": 6,  // Set Security
+      "524288": 6,  // Set Security
+    }
+    if $windows.System.EventID == 4656 {
+      $ocsf.activity_id = 99
+      $ocsf.activity_name = "Open"
+    } else {
+      $ocsf.activity_id = $key_activity_ids[$ocsf.access_mask.string()]? else 99
+    }
     $ocsf.reg_key = {
       path: move $windows.EventData.ObjectName,
     }
@@ -80,6 +118,9 @@ match $windows.EventData.ObjectType {
     }
     drop $ocsf.access_mask
   }
+}
+if $ocsf.activity_id == 99 and $ocsf.activity_name? == null {
+  $ocsf.activity_name = $windows.access_list?.join(", ") else "Access"
 }
 $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
 
