@@ -16,8 +16,19 @@ zeek::ocsf::map_network $event, $ocsf
 // --- OCSF: classification attributes ----------
 
 // SMB Activity defines activities only for the dispositions of a create
-// request, which Zeek doesn't log.
-$ocsf.activity_id = 0
+// request. Like in smb_files.log, a create that opens the referenced file is
+// File Open, and every other command keeps its name, such as `CLOSE`.
+if (
+  $event.command? == "CREATE"
+  and ($event.referenced_file?.action? else "").ends_with("_OPEN")
+) {
+  $ocsf.activity_id = 2
+} else if $event.command? != null {
+  $ocsf.activity_id = 99
+  $ocsf.activity_name = $event.command
+} else {
+  $ocsf.activity_id = 0
+}
 $ocsf.class_uid = 4006
 $ocsf.severity_id = 1
 $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
