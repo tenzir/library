@@ -1,0 +1,36 @@
+---
+description: Suricata EVE pgsql -> OCSF Base Event (0) with the severity of the server message.
+args:
+  positional:
+    - name: event
+      description: The field that holds the event to map.
+      type: field
+    - name: ocsf
+      description: The OCSF output field.
+      type: field
+---
+
+suricata::ocsf::base $event, $ocsf
+
+// An ErrorResponse or NoticeResponse states the severity of the server
+// message, which keeps its original key. `severity_non_localizable` is never
+// translated, but only servers from PostgreSQL 9.6 on send it. The levels
+// follow the PostgreSQL documentation:
+// - FATAL "caused the current session to abort", so it is too late for the
+//   session, as OCSF Fatal says.
+// - PANIC "caused all database sessions to abort", which PostgreSQL logs to
+//   syslog as CRIT.
+// - ERROR "caused the current command to abort", which it logs as ERR.
+let $severities = {
+  PANIC: 5,
+  FATAL: 6,
+  ERROR: 3,
+  WARNING: 2,
+  NOTICE: 1,
+  INFO: 1,
+  LOG: 1,
+  DEBUG: 1,
+}
+$event._severity = $event.pgsql?.response?.severity_non_localizable? else $event.pgsql?.response?.severity_localizable?
+$ocsf.severity_id = $severities[$event._severity]? else 0
+drop $event._severity
