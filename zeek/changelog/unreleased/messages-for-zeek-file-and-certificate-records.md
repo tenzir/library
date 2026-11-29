@@ -12,7 +12,8 @@ Zeek `files.log` and `x509.log` records map to OCSF Base Event with a `message` 
 
 ```tql
 message: "File invoice.pdf (application/pdf, 48213 bytes) seen in SMTP connection CMailSession1"
-message: "Certificate CN=www.example.com issued by CN=Example CA, valid until 2027-01-31"
+message: "File (application/zip, 90000 of 120000 bytes) seen in HTTP connection CHttpSession1"
+message: "Certificate www.example.com issued by Example CA, valid until 2027-01-31"
 ```
 
 All source fields, such as `fuid`, hashes, and endpoints, stay in `unmapped`.
