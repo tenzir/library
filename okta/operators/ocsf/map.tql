@@ -15,13 +15,27 @@ $ocsf = {}
 
 // Raw System Log input must pass through okta::read before OCSF mapping.
 
-let $severity_map = {
+// The risk level that Okta assessed, such as `{reasons=..., level=HIGH}`, wins
+// over the log severity, which maps like a syslog level. The risk text stays
+// in `unmapped` because it also gives the reasons.
+let $risk_levels = {
   HIGH: 4,
   MEDIUM: 3,
   LOW: 2,
 }
-$ocsf.severity_id = $severity_map[$event.debugContext.debugData.risk?]? else 1
-drop $event.debugContext.debugData.risk?
+let $severity_levels = {
+  DEBUG: 1,
+  INFO: 1,
+  WARN: 2,
+  ERROR: 3,
+}
+$ocsf.severity_id = $risk_levels[$event.debugContext?.debugData?.risk?.replace_regex(r"^.*\blevel=([A-Z]+)\b.*$", r"\1")]?
+if $ocsf.severity_id == null {
+  $ocsf.severity_id = $severity_levels[$event.severity?]? else 0
+  if $ocsf.severity_id != 0 {
+    drop $event.severity
+  }
+}
 
 $ocsf.time = time(move $event.published)
 $ocsf.message = move $event.displayMessage
