@@ -18,7 +18,8 @@ zeek::ocsf::map_network $event, $ocsf
 // The ground truth for connection state mapping is here:
 // https://github.com/zeek/zeek/blob/6671e95c6b07dfd59a12ec5507a5c3eb91f163ef/scripts/base/protocols/conn/main.zeek#L184
 let $conn_states = {
-  // S0 means only a SYN seen and S1 the full handshake.
+  // S0 means that the responder never answered, and S1 the full handshake.
+  // An unanswered TCP SYN fails the connection, see below.
   S0: 1,
   S1: 1,
   // Only SF means Close.
@@ -40,7 +41,9 @@ let $conn_states = {
   // Connections Zeek couldn't classify.
   OTH: 6,
 }
-$ocsf.activity_id = $conn_states[$event.conn_state?]? else 6
+$ocsf.activity_id = 4 if (
+  $event.conn_state? == "S0" and $ocsf.connection_info.protocol_name? == "tcp"
+) else ($conn_states[$event.conn_state?]? else 6)
 $ocsf.class_uid = 4001
 $ocsf.severity_id = 0
 $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
