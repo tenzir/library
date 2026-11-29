@@ -113,6 +113,19 @@ if certificate_records?.length() > 0 {
     uid: certificate_record.certificate_id,
   }
 }
+// A refused certificate names the certificate the client presented.
+if (certificate_records?.length() else 0) == 0 and $openssh.certificate_id? != null {
+  $ocsf.certificate = {
+    issuer: f"{move $openssh.certificate_ca_type} CA {move $openssh.certificate_ca_fingerprint}",
+    serial_number: (move $openssh.certificate_serial).string(),
+    uid: move $openssh.certificate_id,
+  }
+}
+// Keys that sshd accepted for a check other than the one that signed in.
+key_fingerprints = distinct(key_records?.map(item => f"{item.key_type} {item.key_fingerprint}"))
+if key_fingerprints.where(k => k != $openssh.credential?).length() > 0 {
+  $openssh.accepted_key_fingerprints = key_fingerprints
+}
 authorized_key_locations = distinct(key_records?.map(item => item.key_location?))
 if authorized_key_locations.length() > 0 {
   $openssh.authorized_key_locations = authorized_key_locations
@@ -150,7 +163,7 @@ if $openssh.user.is_invalid? == false {
 if $openssh.preauth? == false {
   drop $openssh.preauth
 }
-drop $openssh.template, $openssh.user.name?, $openssh.user.uid?, $openssh.source, $openssh.destination?, certificate_records?, certificate_record?, key_records?, authorized_key_locations?, certificate_ca_files?, has_public_key?, has_password?, has_interactive?
+drop $openssh.template, $openssh.user.name?, $openssh.user.uid?, $openssh.source, $openssh.destination?, certificate_records?, certificate_record?, key_records?, key_fingerprints?, authorized_key_locations?, certificate_ca_files?, has_public_key?, has_password?, has_interactive?
 $openssh.user = drop_null_fields($openssh.user)
 if $openssh.user.keys().length() == 0 {
   drop $openssh.user

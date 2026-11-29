@@ -137,6 +137,8 @@ if $openssh._role == "standalone" {
   _disc = _arecs.where(r => r.o.template == "received_disconnect").first()
   _post = _arecs.where(r => r.o.template == "postponed").first()
   _fail = _arecs.where(r => r.o.template == "failed").last()
+  // A failed method, also for an invalid user, so that the verdict keeps it.
+  _tried = _arecs.where(r => r.o.template in ["failed", "invalid_user"] and r.o.method != null)
   _cert = _arecs.where(r => r.o.template == "certificate_invalid").first()
   _close = _arecs.where(r => r.o.template == "connection_closed").first()
   _child = _arecs.where(r => r.o.template == "user_child").map(r => r.o.child_process_id).where(c => c != null).first()
@@ -170,11 +172,16 @@ if $openssh._role == "standalone" {
   $openssh = {
     method: (_fail.o?.method? if _fold_close or _fold_lock
       else (_post.o?.method? if _fold_postponed
-      else _sel.o.method)),
+      else _sel.o.method)) else _tried.last().o?.method?,
     protocol: (_fail.o?.protocol? if _fold_close or _fold_lock
       else (_post.o?.protocol? if _fold_postponed
-      else _sel.o.protocol)),
-    credential: _fail.o?.credential? if _fold_close or _fold_lock else _sel.o.credential,
+      else _sel.o.protocol)) else _tried.last().o?.protocol?,
+    credential: (_fail.o?.credential? if _fold_close or _fold_lock else _sel.o.credential) else _tried.last().o?.credential?,
+    // Earlier failures with another method or key remain visible.
+    failed_attempts: (_tried.map(r => {method: r.o.method, credential: r.o.credential}).distinct()
+      if _tried.map(r => {method: r.o.method, credential: r.o.credential}).distinct().length() > 1 else null),
+    partial_credentials: (_arecs.where(r => r.o.template == "partial").map(r => r.o.credential).where(c => c != null).distinct()
+      if _arecs.where(r => r.o.template == "partial" and r.o.credential != null).length() > 0 else null),
     disconnect_code: _disc.o?.disconnect_code? if _disc != null else _sel.o.disconnect_code,
     disconnect_reason: _disc.o?.disconnect_reason? if _disc != null else _sel.o.disconnect_reason,
     network_reason: _sel.o.network_reason,
@@ -189,10 +196,10 @@ if $openssh._role == "standalone" {
     key_type: _sel.o.key_type,
     key_fingerprint: _sel.o.key_fingerprint,
     key_location: _sel.o.key_location,
-    certificate_id: _sel.o.certificate_id,
-    certificate_serial: _sel.o.certificate_serial,
-    certificate_ca_type: _sel.o.certificate_ca_type,
-    certificate_ca_fingerprint: _sel.o.certificate_ca_fingerprint,
+    certificate_id: _sel.o.certificate_id else _cert.o?.certificate_id?,
+    certificate_serial: _sel.o.certificate_serial else _cert.o?.certificate_serial?,
+    certificate_ca_type: _sel.o.certificate_ca_type else _cert.o?.certificate_ca_type?,
+    certificate_ca_fingerprint: _sel.o.certificate_ca_fingerprint else _cert.o?.certificate_ca_fingerprint?,
     certificate_ca_file: _sel.o.certificate_ca_file,
     certificate_reason: _sel.o.certificate_reason,
     certificate_error: _cert.o?.certificate_reason? if _cert != null else null,
@@ -201,7 +208,7 @@ if $openssh._role == "standalone" {
     terminal: _sel.o.terminal,
     session_id: _sel.o.session_id,
     child_process_id: _child if _child != null else _sel.o.child_process_id,
-    auth_failure_reason: _sel.o.auth_failure_reason,
+    auth_failure_reason: _sel.o.auth_failure_reason else _arecs.map(r => r.o.auth_failure_reason).where(x => x != null).first(),
     pam_more_failures: _arecs.map(r => r.o.pam_more_failures).where(x => x != null).first(),
     bytes_sent: _arecs.map(r => r.o.bytes_sent).where(x => x != null).first(),
     bytes_received: _arecs.map(r => r.o.bytes_received).where(x => x != null).first(),
@@ -279,6 +286,11 @@ if $openssh._role == "standalone" {
       else _arecs.where(r => r.o.source.ip? != null).last().o?.source?
       else $openssh.source)
   }
+  if $openssh.category == "authentication" and $openssh.source.ip != null and $openssh.source.port == null {
+    _srcip = $openssh.source.ip
+    $openssh.source.port = _arecs.where(r => r.o.source.ip? == _srcip and r.o.source.port? != null).last().o?.source?.port?
+    drop _srcip
+  }
   if $openssh.source_hostname == null {
     $openssh.source_hostname = _arecs.map(r => r.o.source_hostname?).where(h => h != null).first()
   }
@@ -288,7 +300,7 @@ if $openssh._role == "standalone" {
     $openssh.user = _arecs.where(r => r.o.user.name? == _attempt_users[0]).last().o.user
   }
   drop _arecs, _sel, _locked, _pam, _disc, _post, _fail, _cert, _close, _child
-  drop _start, _end, _conn, _accepted_keys, _attempt_users, _auth_methods
+  drop _tried, _start, _end, _conn, _accepted_keys, _attempt_users, _auth_methods
   drop _raws, _severity, _n, _fold_close, _fold_lock, _fold_postponed
 
   // A transport open contributes endpoint and timing context to a matching
