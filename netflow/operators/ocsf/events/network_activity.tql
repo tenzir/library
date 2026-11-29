@@ -13,16 +13,52 @@ args:
 // One full period of the NetFlow v9 32-bit millisecond uptime counter.
 let $sys_uptime_period = 4294967296ms
 
+// IANA firewallEvent (IE 233), also Cisco NSEL NF_F_FW_EVENT: Flow Created,
+// Flow Deleted, Flow Denied, and Flow Update. Ignore (0) and Flow Alert (4)
+// describe no connection state.
+let $firewall_activities = {
+  "1": 1,
+  "2": 2,
+  "3": 5,
+  "5": 6,
+}
+
 // --- OCSF: classification attributes ----------
 
 @name = "ocsf.network_activity"
 $ocsf.category_uid = 4
 $ocsf.class_uid = 4001
 $ocsf.activity_id = 6
-$ocsf.severity_id = 1
+if $event.firewall_event? != null {
+  $ocsf.activity_id = $firewall_activities[$event.firewall_event.string()]? else 6
+} else if $event.flow_end_reason? == 3 {
+  // IANA flowEndReason 0x03: end of Flow detected, e.g. TCP FIN or RST. The
+  // RST bit (0x04) of the TCP flags tells a reset apart from a close. Other
+  // reasons, such as timeouts, describe the exporter and not the connection.
+  $ocsf.activity_id = 3 if bit_and($event.tcp_control_bits? else 0, 4) != 0 else 2
+}
+$ocsf.severity_id = 0
 $ocsf.status_id = 0
 $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
-$ocsf.initiator_id = 0
+// IANA biflowDirection (IE 239): 1 initiator, 2 reverseInitiator.
+$ocsf.initiator_id = (
+  1 if $event.biflow_direction? == 1 else
+  (2 if $event.biflow_direction? == 2 else 0)
+)
+if $event.firewall_event? == 3 {
+  $ocsf.action_id = 2
+  $ocsf.disposition_id = 2
+} else if $event.forwarding_status? != null and $event.forwarding_status < 256 {
+  // IANA forwardingStatus (IE 89): status in the two high bits of the LSB.
+  if $event.forwarding_status >= 64 and $event.forwarding_status < 128 {
+    $ocsf.action_id = 1
+    $ocsf.disposition_id = 1
+  } else if $event.forwarding_status in [129, 130] {
+    // 0x81 ACL deny, 0x82 ACL drop
+    $ocsf.action_id = 2
+    $ocsf.disposition_id = 2
+  }
+}
 
 // --- OCSF: occurrence attributes --------------
 
@@ -45,6 +81,12 @@ $ocsf.traffic.end_time = (
 drop $event.flow_end_nanoseconds?, $event.flow_end_microseconds?,
   $event.flow_end_milliseconds?, $event.flow_end_seconds?
 
+// Without an uptime anchor, both uptime offsets still share one clock.
+$ocsf.traffic.timespan.duration = (
+  $event.flow_end_sys_up_time? - $event.flow_start_sys_up_time?
+  if $event.flow_end_sys_up_time? >= $event.flow_start_sys_up_time?
+  else null
+)
 // Account for the 32-bit exporter uptime counter wrapping every 49.7 days.
 $ocsf.traffic.start_time = $ocsf.traffic.start_time else (
   $event.netflow.export_time? - (
@@ -76,7 +118,7 @@ $ocsf.time = $ocsf.traffic.start_time else
                    $event.netflow.export_time?
 $ocsf.traffic.timespan.duration = count_milliseconds(
   $ocsf.traffic.end_time? - $ocsf.traffic.start_time?
-).round()
+).round() else $ocsf.traffic.timespan.duration
 
 // --- OCSF: primary attributes -----------------
 
@@ -84,15 +126,9 @@ $ocsf.src_endpoint = {
   ip: (
     $event.source_ipv6_address?
     if $event.ip_version? == 6
-  ) else $event.source_ipv4_address? else
-         $event.source_ipv6_address?,
-  port: move $event.source_transport_port?,
-  interface_uid: (move $event.ingress_interface?).string(),
-  vlan_uid: (move $event.dot1q_vlan_id?).string(),
+  ) else (move $event.source_ipv4_address?) else
+         (move $event.source_ipv6_address?),
   mac: move $event.source_mac_address?,
-  autonomous_system: {
-    number: move $event.bgp_source_as_number?,
-  },
   proxy_endpoint: {
     ip: (
       $event.post_nat_source_ipv6_address?
@@ -109,15 +145,9 @@ $ocsf.dst_endpoint = {
   ip: (
     $event.destination_ipv6_address?
     if $event.ip_version? == 6
-  ) else $event.destination_ipv4_address? else
-         $event.destination_ipv6_address?,
-  port: move $event.destination_transport_port?,
-  interface_uid: (move $event.egress_interface?).string(),
-  vlan_uid: (move $event.post_dot1q_vlan_id?).string(),
+  ) else (move $event.destination_ipv4_address?) else
+         (move $event.destination_ipv6_address?),
   mac: move $event.destination_mac_address?,
-  autonomous_system: {
-    number: move $event.bgp_destination_as_number?,
-  },
   proxy_endpoint: {
     ip: (
       $event.post_nat_destination_ipv6_address?
@@ -130,6 +160,38 @@ $ocsf.dst_endpoint = {
 drop $event.destination_ipv4_address?, $event.destination_ipv6_address?,
   $event.post_nat_destination_ipv4_address?,
   $event.post_nat_destination_ipv6_address?
+
+// ICMP and ICMPv6 flows carry the message type and code in the destination
+// port, so their port elements stay in `unmapped`.
+if $event.protocol_identifier? not in [1, 58] {
+  $ocsf.src_endpoint.port = move $event.source_transport_port?
+  $ocsf.dst_endpoint.port = move $event.destination_transport_port?
+}
+
+// Exporters write 0 for an unknown interface, VLAN, or AS number, so a 0
+// stays in `unmapped`.
+if $event.ingress_interface? not in [null, 0] {
+  $ocsf.src_endpoint.interface_uid = (move $event.ingress_interface).string()
+}
+if $event.egress_interface? not in [null, 0] {
+  $ocsf.dst_endpoint.interface_uid = (move $event.egress_interface).string()
+}
+if $event.dot1q_vlan_id? not in [null, 0] {
+  $ocsf.src_endpoint.vlan_uid = (move $event.dot1q_vlan_id).string()
+} else if $event.vlan_id? not in [null, 0] {
+  $ocsf.src_endpoint.vlan_uid = (move $event.vlan_id).string()
+}
+if $event.post_dot1q_vlan_id? not in [null, 0] {
+  $ocsf.dst_endpoint.vlan_uid = (move $event.post_dot1q_vlan_id).string()
+} else if $event.post_vlan_id? not in [null, 0] {
+  $ocsf.dst_endpoint.vlan_uid = (move $event.post_vlan_id).string()
+}
+if $event.bgp_source_as_number? not in [null, 0] {
+  $ocsf.src_endpoint.autonomous_system.number = move $event.bgp_source_as_number
+}
+if $event.bgp_destination_as_number? not in [null, 0] {
+  $ocsf.dst_endpoint.autonomous_system.number = move $event.bgp_destination_as_number
+}
 
 // IPFIX `flow_direction` is relative to the observation point, whereas OCSF
 // direction is relative to the monitored network boundary. Preserve the source
@@ -155,13 +217,13 @@ drop $event.ip_version?
 // exporters instead report both directions with the initiator and responder
 // elements from RFC 5103.
 $ocsf.traffic.bytes_out = (move $event.initiator_octets?) else
-                                $event.octet_delta_count?
-drop $event.octet_delta_count?
-$ocsf.traffic.bytes_in = move $event.responder_octets?
+                                (move $event.octet_delta_count?)
+$ocsf.traffic.bytes_in = (move $event.responder_octets?) else
+                               (move $event.reverse_octet_delta_count?)
 $ocsf.traffic.packets_out = (move $event.initiator_packets?) else
-                                  $event.packet_delta_count?
-drop $event.packet_delta_count?
-$ocsf.traffic.packets_in = move $event.responder_packets?
+                                  (move $event.packet_delta_count?)
+$ocsf.traffic.packets_in = (move $event.responder_packets?) else
+                                 (move $event.reverse_packet_delta_count?)
 $ocsf.traffic.bytes = (
   $ocsf.traffic.bytes_out + $ocsf.traffic.bytes_in
 ) else $ocsf.traffic.bytes_out else $ocsf.traffic.bytes_in
@@ -171,4 +233,25 @@ $ocsf.traffic.packets = (
 $ocsf.cumulative_traffic = {
   bytes: move $event.octet_total_count?,
   packets: move $event.packet_total_count?,
+}
+
+// Post-NAT elements equal to the original addresses carry no translation.
+if ($ocsf.src_endpoint.proxy_endpoint.ip == $ocsf.src_endpoint.ip and
+    ($ocsf.src_endpoint.proxy_endpoint.port == null or
+     $ocsf.src_endpoint.proxy_endpoint.port == $ocsf.src_endpoint.port)) {
+  drop $ocsf.src_endpoint.proxy_endpoint
+}
+if ($ocsf.dst_endpoint.proxy_endpoint.ip == $ocsf.dst_endpoint.ip and
+    ($ocsf.dst_endpoint.proxy_endpoint.port == null or
+     $ocsf.dst_endpoint.proxy_endpoint.port == $ocsf.dst_endpoint.port)) {
+  drop $ocsf.dst_endpoint.proxy_endpoint
+}
+if $ocsf.src_endpoint.proxy_endpoint?.ip? == null and $ocsf.src_endpoint.proxy_endpoint?.port? == null {
+  drop $ocsf.src_endpoint.proxy_endpoint?
+}
+if $ocsf.dst_endpoint.proxy_endpoint?.ip? == null and $ocsf.dst_endpoint.proxy_endpoint?.port? == null {
+  drop $ocsf.dst_endpoint.proxy_endpoint?
+}
+if $ocsf.traffic.timespan.duration == null {
+  drop $ocsf.traffic.timespan
 }
