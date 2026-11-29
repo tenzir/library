@@ -16,3 +16,4 @@ Some Windows and Entra ID events change their OCSF activity, status, or details:
 - Kerberos pre-authentication failures 4771 have activity Preauth instead of Authentication Ticket.
 - Network share access 5140 names its activity `Tree Connect` instead of `Share Access`.
 - AppLocker policy application 8001 has activity Log instead of Unknown.
+- Entra ID sign-ins with the error codes that Microsoft names an interrupt (50072, 50074, 50125, and 50140) have status Other with `status` `Interrupted` instead of Failure. `status_code` keeps the code.
