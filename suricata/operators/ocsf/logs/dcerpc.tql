@@ -12,3 +12,25 @@ args:
 // original keys.
 suricata::ocsf::logs::traffic $event, $ocsf
 $ocsf.app_protocol_name = "dcerpc"
+
+// The response tells the outcome of the call. A bind succeeds when the server
+// accepts at least one of the proposed presentation contexts (`ack_result` 0)
+// and fails when it rejects all of them (1 or 2). Faults and rejections fail
+// the call. Suricata logs `UNREPLIED` for a request without response.
+$event._acks = $event.dcerpc?.interfaces?.map(x => x.ack_result?).where(x => x != null) else []
+match $event.dcerpc?.response? {
+  "RESPONSE" | "ALTER_CONTEXT_RESP" => {
+    $ocsf.status_id = 1
+  }
+  "FAULT" | "BINDNAK" | "REJECT" => {
+    $ocsf.status_id = 2
+  }
+  "BINDACK" if 0 in $event._acks => {
+    $ocsf.status_id = 1
+  }
+  "BINDACK" if $event._acks != [] and $event._acks.map(x => x in [1, 2]).all() => {
+    $ocsf.status_id = 2
+  }
+  _ => {}
+}
+drop $event._acks
