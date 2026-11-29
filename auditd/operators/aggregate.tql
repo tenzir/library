@@ -32,14 +32,21 @@ description: |
   records and lines. `login` names the phase, `logon` or `logoff`, and the
   number, start, and end of the combined events.
 
-  Records wait in windows of ten seconds of processing time, so a login is
-  complete within ten seconds of its first record. A login whose records
-  arrive on both sides of a window boundary becomes two events. Memory holds
-  the login records of the last ten seconds.
+  Records wait in session windows on the processing time: a window opens
+  with the first record, takes the records that follow within five seconds
+  of each other, and closes after five seconds without a record or ten
+  seconds after it opened. A login is complete within ten seconds of its
+  first record. A login whose records arrive on both sides of a window
+  boundary becomes two events, with all lines kept; this happens when a
+  stream carries records at least every five seconds and a login straddles
+  the ten-second cap, including a replay of a file that takes longer than
+  ten seconds to read. Input that arrives within ten seconds, such as a test
+  input, combines the same way every time. Memory holds the login records of
+  at most ten seconds.
 
   sshd reports the keys of an SSH connection in two `CRYPTO_SESSION` records,
   one per direction. The operator combines the two records of the same node,
-  process, and operation (`start` or `destroy`) within the same ten-second
+  process, and operation (`start` or `destroy`) within the same
   window into one event, with the second record under `merged`. Other events
   pass through unchanged.
 args:
@@ -65,9 +72,9 @@ if $audit.records?.where(r => r.type in [...$logon, ...$logoff]).length() > 0 {
     exe: $audit._pam.fields.msg?.exe?,
     phase: "logoff" if $audit._pam.type in $logoff else "logon",
   }
-  // A login takes seconds. Windows of ten seconds of processing time
-  // collect its records; the stamps play no part, so none can be late.
-  window size=10s {
+  // A login takes seconds. Session windows on the processing time collect
+  // its records; the stamps play no part, so none can be late.
+  window gap=5s, size=10s {
     // The records of one process, and the session that it opens.
     summarize \
       _node=$audit.node,
@@ -155,7 +162,7 @@ if $audit.records?.where(r => r.type in [...$logon, ...$logoff]).length() > 0 {
     pid: $audit.records.first().fields.pid?,
     op: $audit.records.first().fields.msg?.op?,
   }
-  window size=10s {
+  window gap=5s, size=10s {
     summarize \
       _node=$audit.node,
       _pid=$audit._ssh.pid,
