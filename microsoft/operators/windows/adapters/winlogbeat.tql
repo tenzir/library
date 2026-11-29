@@ -46,7 +46,15 @@ if type_kind($windows.winlogbeat.event?.original?) == "string" and $windows.winl
 if $windows.canonical? != null {
   // Winlogbeat renders the message and the level also when the XML lacks
   // them, such as without `RenderingInfo`.
-  if $windows.canonical.RenderingInfo?.Message? == null and $windows.winlogbeat.message? != null {
+  // When Winlogbeat cannot render a message, it reports the rendering error,
+  // such as `The file name is too long.` for WEC bookmark events
+  // (EventForwarder 111), which have no message.
+  if (
+    $windows.canonical.RenderingInfo?.Message? == null
+      and $windows.winlogbeat.message? != null
+      and $windows.winlogbeat.error?.message? == null
+      and $windows.canonical.System.Provider?.Name? != "Microsoft-Windows-EventForwarder"
+  ) {
     $windows.canonical.RenderingInfo.Message = $windows.winlogbeat.message
   }
   if $windows.canonical.RenderingInfo?.Level? == null and $windows.winlogbeat.log?.level? != null {
@@ -78,7 +86,7 @@ if $windows.canonical? != null {
       TimeCreated: {
         SystemTime: time(move $windows.winlogbeat["@timestamp"]),
       },
-      EventRecordID: move $windows.winlogbeat.winlog.record_id,
+      EventRecordID: move $windows.winlogbeat.winlog.record_id?,
       Correlation: {
         ActivityID: move $windows.winlogbeat.winlog.activity_id?,
         RelatedActivityID: move $windows.winlogbeat.winlog.related_activity_id?,
@@ -89,7 +97,7 @@ if $windows.canonical? != null {
         ProcessID: (move $windows.winlogbeat.winlog.process?.pid?).int(),
         ThreadID: (move $windows.winlogbeat.winlog.process?.thread?.id?).int(),
       },
-      Channel: $windows.winlogbeat.winlog.channel,
+      Channel: $windows.winlogbeat.winlog.channel?,
       Computer: move $windows.winlogbeat.winlog.computer_name,
       Security: {
         UserID: move $windows.winlogbeat.winlog.user?.identifier?,
@@ -144,12 +152,17 @@ if $windows.canonical? != null {
   }
 }
 $windows.canonical.RawData = $windows.winlogbeat.event?.original?
+// Winlogbeat sets `host.name` to the computer of the event when it reads
+// forwarded events, so it does not name the host that runs Winlogbeat and
+// stays in unmapped. The agent name names the Winlogbeat instance. Like the
+// other collector adapters, the logger device is the computer of the event,
+// which reads its local event log.
 $windows.canonical.Logger = {
   device: {
-    hostname: move $windows.winlogbeat.host?.name?,
+    hostname: $windows.canonical.System.Computer,
     type_id: 0,  // Unknown
   },
-  log_name: move $windows.winlogbeat.winlog.channel,
+  log_name: move $windows.winlogbeat.winlog.channel?,
   log_provider: "Winlogbeat",
   // `parse_json(raw=true)` keeps the creation time a string.
   logged_time: time(move $windows.winlogbeat.event?.created?),
@@ -161,15 +174,16 @@ $windows.canonical.Logger = {
   uid: move $windows.winlogbeat.agent?.id?,
   version: move $windows.winlogbeat.agent?.version?,
 }
-// Without host metadata, the agent is the one that read the local event log,
-// as the other collector adapters assume.
-$windows.canonical.Logger.device.hostname = $windows.canonical.Logger.device.hostname else $windows.canonical.System.Computer
 // These fields duplicate the canonical Windows envelope or the logger object.
 // Consume them here so `unmapped` retains only collector details for which no
 // OCSF destination exists.
 drop $windows.winlogbeat["@metadata"]?
 drop $windows.winlogbeat.log?
-drop $windows.winlogbeat.host?
+if $windows.winlogbeat.host?.name? != null {
+  $windows.winlogbeat.host = {name: $windows.winlogbeat.host.name}
+} else {
+  drop $windows.winlogbeat.host?
+}
 drop $windows.winlogbeat.agent?.type?
 drop $windows.winlogbeat.event?.action?
 drop $windows.winlogbeat.event?.code?
