@@ -86,6 +86,9 @@ entire window before emitting (so a validation failure emits zero records), and
 reserve pagination, ordering, and envelope query parameters against overrides
 in `params`.
 
+Pipe fetched alerts or cases through `sekoia::ocsf::normalize` to map them to
+OCSF 1.9.0 Detection Finding (`2004`) and Incident Finding (`2005`) events:
+
 ```tql
 // Schedule example (not a durable checkpoint): 1m indexing lag plus 1m overlap
 // on a 5m cadence.
@@ -94,6 +97,7 @@ every 5m {
     since=now() - 7m,
     until=now() - 1m,
     cases=true
+  sekoia::ocsf::normalize
   publish "sekoia-alerts"
 }
 ```
@@ -128,17 +132,48 @@ failure still fails the run, after earlier pages have already flowed).
 
 Note that Sekoia's `GET /v1/sic/cases` endpoint returns at most the **first
 50** asset UUIDs per listed case when `with_assets=true`; query
-`GET /v1/sic/cases/{case_uuid}/assets` for the complete asset list.
+`GET /v1/sic/cases/{case_uuid}/assets` for the complete asset list. For cases without an identified assignee, `sekoia::ocsf::normalize` never
+fabricates an ownership group: it preserves the case as an OCSF Base Event
+(`0`) with its real native lifecycle status (`status_id: 99` and the source
+status label, or `0` / `"Unknown"` when absent), native case identity,
+remaining fields across the event and `unmapped`, and a structured reason in
+`unmapped.ocsf_fallback` (`assignee_identity_unavailable`, `no_listed_assignee`,
+or `assignment_unknown`). Query all cases across both classes with
+`metadata.log_name == "v1/sic/cases"` and correlate by tenant plus
+`metadata.original_event_uid`.
 
-## Consume Sekoia Intelligence feeds and context
+## Match Sekoia Intelligence at the edge
 
 `sekoia::cti::fetch` walks a Sekoia Intelligence STIX 2.1 feed using cursor
 pagination (`latest=false`), defaulting to Sekoia's main Intelligence Center
-feed (`d6092c37-d8d7-45c3-8aff-c4dc26030608`). Seed your downstream store
-with the full indicator window you intend to cover before switching to a
-shorter `modified_after` lookback, and backfill after outages longer than your
-lookback window.
+feed (`d6092c37-d8d7-45c3-8aff-c4dc26030608`). Pipe indicators through
+`sekoia::ocsf::normalize` (OCSF 1.9.0 OSINT Inventory Info, class `5021`) and
+`tenzir::osint::update_context` from the `tenzir` package to populate the
+shared `ocsf-osint` lookup table:
 
-`sekoia::cti::lookup` queries `GET /v2/inthreat/indicators/context` on
-demand for a single observable and emits matching STIX 2.1 context bundles
-(up to Sekoia's API limit of related objects per bundle).
+```tql
+every 1h {
+  sekoia::cti::fetch api_key=secret("SEKOIA_API_KEY"),
+    modified_after=now() - 24h
+  sekoia::ocsf::normalize
+  tenzir::osint::update_context
+}
+```
+
+Seed the `ocsf-osint` lookup table with the full indicator window you intend to
+cover before switching to a shorter `modified_after` lookback, and backfill
+after outages longer than your lookback window. Declare the context in your
+configuration and list `tenzir` as a dependency:
+
+```yaml
+# contexts/ocsf-osint.yaml
+type: lookup-table
+persist-interval: 5min
+write-timeout: 30d
+```
+
+Match incoming OCSF network events locally with `tenzir::osint::enrich` (which
+checks network source/destination IPs and DNS query hostnames), and optionally
+call `sekoia::cti::lookup` inside `each` with `summarize` to attach available
+related context (up to Sekoia's 100-object bundle limit) without dropping local
+hits that have no remote bundle.

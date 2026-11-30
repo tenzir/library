@@ -1,0 +1,220 @@
+---
+description: |
+  Maps a Sekoia Defend alert to OCSF 1.9.0 Detection Finding (2004).
+
+  Uses canonical OCSF enum sibling labels for mapped `status_id`, `verdict_id`,
+  and `finding_info.analytic.type_id`, maps alert `source`/`target` into
+  `evidences[0].{src_endpoint,dst_endpoint}` with real observable paths, and
+  preserves original Sekoia labels and unmapped subfields (such as
+  `rule.pattern`, `rule.type`, `status.name`, and `urgency.display`) under
+  `unmapped`.
+args:
+  positional:
+    - name: source
+      type: field
+      description: The Sekoia alert record to read and consume.
+    - name: ocsf
+      type: field
+      description: The field that receives the OCSF Detection Finding event.
+---
+
+@name = "ocsf.detection_finding"
+
+$source._created = ((1970-01-01T00:00:00Z + seconds($source.created_at))
+  if type_kind($source.created_at?) in ["int", "uint"]
+  else time($source.created_at?))
+$source._updated = ((1970-01-01T00:00:00Z + seconds($source.updated_at))
+  if type_kind($source.updated_at?) in ["int", "uint"]
+  else time($source.updated_at?))
+$source._first_seen = time($source.first_seen_at?)
+$source._last_seen = time($source.last_seen_at?)
+
+// Sekoia documents urgency 0-49 as Low, 50-74 as Medium, and 75-100 as High.
+$source._urgency = $source.urgency?.current_value? else $source.urgency?.value?
+$source._severity_id = (0 if $source._urgency == null
+  else 1 if $source._urgency == 0
+  else 2 if $source._urgency < 50
+  else 3 if $source._urgency < 75
+  else 4)
+
+$source._status_raw = $source.custom_status?.label? else $source.status?.name?
+$source._status_stage = ($source.custom_status?.stage? else $source._status_raw).to_lower()
+$source._status_id = (1 if $source._status_stage in ["open", "pending", "new"]
+  else 2 if $source._status_stage in ["in progress", "in_progress", "ongoing", "acknowledged"]
+  else 3 if $source._status_stage == "rejected"
+  else 4 if $source._status_stage in ["closed", "resolved"]
+  else 99 if $source._status_raw != null
+  else 0)
+$source._status_canonical = ({
+  "0": "Unknown",
+  "1": "New",
+  "2": "In Progress",
+  "3": "Suppressed",
+  "4": "Resolved",
+}[string($source._status_id)]? else $source._status_raw)
+
+$source._activity_id = (3 if $source._status_id in [3, 4]
+  else 2 if $source._status_id == 2 or ($source._updated != null and $source._created != null and $source._updated != $source._created)
+  else 1)
+
+$source._verdict_raw = $source.verdict?.label?
+$source._verdict_key = $source._verdict_raw.to_lower()
+$source._verdict_id = (1 if $source._verdict_key == "false positive"
+  else 2 if $source._verdict_key in ["true positive", "malicious"]
+  else 4 if $source._verdict_key == "suspicious"
+  else 5 if $source._verdict_key in ["benign", "benign positive"]
+  else 6 if $source._verdict_key == "test"
+  else 10 if $source._verdict_key == "duplicate"
+  else 99 if $source._verdict_raw != null
+  else null)
+$source._verdict_canonical = ({
+  "1": "False Positive",
+  "2": "True Positive",
+  "4": "Suspicious",
+  "5": "Benign",
+  "6": "Test",
+  "10": "Duplicate",
+}[string($source._verdict_id)]? else $source._verdict_raw) if $source._verdict_id != null else null
+
+$source._rule_type_raw = $source.rule?.type? else $source.detection_type?
+$source._analytic_type_id = (1 if $source._rule_type_raw.to_lower() in ["sigma", "cti", "ctis", "correlation", "stix", "sol", "eql"]
+  else 99 if $source._rule_type_raw != null
+  else 0)
+$source._analytic_type_canonical = ("Rule" if $source._analytic_type_id == 1
+  else "Unknown" if $source._analytic_type_id == 0
+  else $source._rule_type_raw)
+
+$source._attacks = $source.ttps?.where(t => t.id? != null).map(t => {
+  tactic: {uid: t.id, name: t.name?} if t.id.starts_with("TA"),
+  sub_technique: {uid: t.id, name: t.name?} if "." in t.id,
+  technique: {
+    uid: t.id.split(".")[0],
+    name: t.name? if "." not in t.id,
+  } if not t.id.starts_with("TA"),
+})
+
+$source._finding_types = [
+  ...([$source.alert_type.category] if $source.alert_type?.category? != null else []),
+  ...([$source.alert_type.value] if $source.alert_type?.value? != null else []),
+]
+
+$source._resources = [
+  ...([{
+    uid: $source.entity.uuid?,
+    name: $source.entity.name?,
+    type: "Entity",
+    role_id: 3,
+  }] if $source.entity?.uuid? != null or $source.entity?.name? != null else []),
+  ...($source.assets?.map(a => {
+    uid: a,
+    type: "Asset",
+    role_id: 3,
+  }) else []),
+]
+
+$source._src_is_ip = $source.source? not in [null, ""] and ip($source.source?) != null
+$source._dst_is_ip = $source.target? not in [null, ""] and ip($source.target?) != null
+$source._src_ep = ({ip: ip($source.source)} if $source._src_is_ip
+  else {hostname: $source.source} if $source.source? not in [null, ""]
+  else null)
+$source._dst_ep = ({ip: ip($source.target)} if $source._dst_is_ip
+  else {hostname: $source.target} if $source.target? not in [null, ""]
+  else null)
+$source._evidences = ([{
+  ...({src_endpoint: $source._src_ep} if $source._src_ep != null),
+  ...({dst_endpoint: $source._dst_ep} if $source._dst_ep != null),
+}] if $source._src_ep != null or $source._dst_ep != null else null)
+
+$source._observables = [
+  ...([{
+    name: "evidences[0].src_endpoint.ip" if $source._src_is_ip else "evidences[0].src_endpoint.hostname",
+    type: "IP Address" if $source._src_is_ip else "Hostname",
+    type_id: 2 if $source._src_is_ip else 1,
+    value: $source.source,
+  }] if $source.source? not in [null, ""] else []),
+  ...([{
+    name: "evidences[0].dst_endpoint.ip" if $source._dst_is_ip else "evidences[0].dst_endpoint.hostname",
+    type: "IP Address" if $source._dst_is_ip else "Hostname",
+    type_id: 2 if $source._dst_is_ip else 1,
+    value: $source.target,
+  }] if $source.target? not in [null, ""] else []),
+]
+
+// OCSF 1.9 related_event has `uid` and `title` (no `type_id`).
+$source._related_events = $source.cases?.where(c => c.short_id? != null).map(c => {
+  uid: c.short_id,
+  title: c.name?,
+})
+
+$ocsf = {
+  activity_id: $source._activity_id,
+  attacks: $source._attacks if ($source._attacks?.length() else 0) > 0,
+  category_uid: 2,
+  class_uid: 2004,
+  count: move $source.similar?,
+  end_time: $source._last_seen,
+  evidences: $source._evidences,
+  finding_info: {
+    analytic: {
+      uid: $source.rule.uuid?,
+      name: $source.rule.name?,
+      type: $source._analytic_type_canonical,
+      type_id: $source._analytic_type_id,
+    } if $source.rule?.uuid? != null or $source.rule?.name? != null,
+    attacks: $source._attacks if ($source._attacks?.length() else 0) > 0,
+    created_time: $source._created,
+    desc: move $source.description?,
+    first_seen_time: $source._first_seen,
+    last_seen_time: $source._last_seen,
+    modified_time: $source._updated,
+    related_events: $source._related_events if ($source._related_events?.length() else 0) > 0,
+    title: $source.title? else $source.rule?.name?,
+    types: $source._finding_types if $source._finding_types.length() > 0,
+    uid: $source.uuid?,
+    uid_alt: move $source.short_id?,
+  },
+  is_alert: true,
+  message: move $source.details?,
+  metadata: {
+    log_name: "v1/sic/alerts",
+    original_event_uid: $source.uuid?,
+    product: {
+      name: "Sekoia Defend",
+      vendor_name: "Sekoia",
+    },
+    profiles: ["incident", "security_control"],
+    tenant_uid: move $source.community_uuid?,
+    version: "1.9.0",
+  },
+  observables: $source._observables if $source._observables.length() > 0,
+  resources: $source._resources if $source._resources.length() > 0,
+  risk_score: $source._urgency,
+  severity_id: $source._severity_id,
+  start_time: $source._first_seen,
+  status: $source._status_canonical,
+  status_id: $source._status_id,
+  time: $source._created else now(),
+  type_uid: 200400 + $source._activity_id,
+  verdict: $source._verdict_canonical,
+  verdict_id: $source._verdict_id,
+}
+
+// Drop temporary fields and ONLY the specific source fields mapped above; keep
+// unmapped subfields (e.g. rule.pattern, rule.type, rule.severity, status.name,
+// custom_status, urgency.display, verdict.stage) in `unmapped`.
+drop $source._created, $source._updated, $source._first_seen, $source._last_seen,
+  $source._urgency, $source._severity_id, $source._status_raw,
+  $source._status_stage, $source._status_id, $source._status_canonical,
+  $source._activity_id, $source._verdict_raw, $source._verdict_key,
+  $source._verdict_id, $source._verdict_canonical, $source._rule_type_raw,
+  $source._analytic_type_id, $source._analytic_type_canonical, $source._attacks,
+  $source._finding_types, $source._resources, $source._src_is_ip,
+  $source._dst_is_ip, $source._src_ep, $source._dst_ep, $source._evidences,
+  $source._observables, $source._related_events,
+  $source.uuid?, $source.title?, $source.created_at?, $source.updated_at?,
+  $source.first_seen_at?, $source.last_seen_at?, $source.alert_type?,
+  $source.entity?, $source.assets?, $source.source?, $source.target?,
+  $source.ttps?, $source.rule.uuid?, $source.rule.name?,
+  $source.urgency.current_value?, $source.urgency.value?
+
+$ocsf.unmapped = move $source
