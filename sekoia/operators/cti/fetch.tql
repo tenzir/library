@@ -1,0 +1,142 @@
+---
+description: |
+  Fetches STIX 2.1 objects from a Sekoia Intelligence Center feed
+  (`GET /v2/inthreat/collections/{feed_id}/objects`) and streams one event per
+  STIX object.
+
+  The operator sets `latest=false` and follows `next_cursor` from oldest to
+  newest until the feed returns fewer objects than `limit` or no cursor.
+  Because Sekoia's default Intelligence Center feed dates back to 2019, seed
+  your downstream store with the full indicator window you want to cover before
+  switching to a shorter `modified_after` lookback, and backfill after outages
+  longer than your lookback window.
+
+  Pagination and envelope parameters (`limit`, `cursor`, `latest`,
+  `skip_expired`, `include_revoked`, `format`, `template`, `match[type]` when
+  `type` is set, and `modified_after` when set) are reserved and cannot be
+  overridden via `params`. Every response page is validated strictly, and a
+  repeated cursor across full pages fails the walk instead of looping.
+args:
+  named:
+    - name: api_key
+      type: secret
+      description: Sekoia API key with permission to read Intelligence Center feeds.
+    - name: feed_id
+      type: string
+      default: "d6092c37-d8d7-45c3-8aff-c4dc26030608"
+      description: |
+        Feed UUID to consume. Defaults to Sekoia's main Intelligence Center
+        feed (`d6092c37-d8d7-45c3-8aff-c4dc26030608`).
+    - name: url
+      type: string
+      default: "https://api.sekoia.io"
+      description: Base URL of the Sekoia REST API for your region.
+    - name: modified_after
+      type: time
+      default: null
+      description: Only fetch objects created or modified after this timestamp.
+    - name: cursor
+      type: string
+      default: null
+      description: Optional pagination cursor to resume an earlier walk.
+    - name: type
+      type: string
+      default: "indicator"
+      description: |
+        STIX object type filter (`match[type]`), such as `indicator` or
+        `indicator,malware`. Pass `null` to fetch all object types in the feed.
+    - name: limit
+      type: int
+      default: 2000
+      description: Maximum number of objects per page (1 to 2000).
+    - name: skip_expired
+      type: bool
+      default: true
+      description: Skip expired indicators when walking the feed.
+    - name: include_revoked
+      type: bool
+      default: true
+      description: Include revoked objects so downstream lookup tables can retract them.
+    - name: paginate_delay
+      type: duration
+      default: 0s
+      description: Delay between consecutive page requests.
+    - name: params
+      default: {}
+      description: |
+        Additional Sekoia feed query parameters, such as
+        `{"match[observable_type]": "ipv4-addr,domain-name"}`. Reserved
+        pagination and envelope keys are rejected.
+---
+
+let $base = $url.trim_end("/")
+let $headers = {Authorization: f"Bearer {$api_key}"}
+let $reserved = [
+  "limit",
+  "cursor",
+  "latest",
+  "skip_expired",
+  "include_revoked",
+  "format",
+  "template",
+  ...(["match[type]"] if $type != null else []),
+  ...(["modified_after"] if $modified_after != null else []),
+]
+
+from {
+  _user_params: $params,
+}
+_bad_keys = _user_params.keys().where(k => k in $reserved)
+strict {
+  assert $limit >= 1 and $limit <= 2000,
+    message=f"limit must be between 1 and 2000, got {$limit}"
+  assert _bad_keys.length() == 0,
+    message=f"params cannot override reserved parameter(s): {_bad_keys.join(", ")}"
+}
+this = {
+  _params: {
+    ...$params,
+    limit: $limit,
+    latest: false,
+    skip_expired: $skip_expired,
+    include_revoked: $include_revoked,
+    ...({"match[type]": $type} if $type != null),
+    ...({modified_after: string($modified_after)} if $modified_after != null),
+  },
+}
+_query = (_params.keys()
+  .map(k => f"{k.encode_url()}={string(_params[k]).encode_url()}")
+  .join("&"))
+_page_base = f"{$base}/v2/inthreat/collections/{$feed_id.encode_url()}/objects?{_query}"
+_start_url = f"{_page_base}&cursor={$cursor.encode_url()}" if $cursor != null else _page_base
+
+each {
+  strict {
+    from_http $this._start_url,
+      headers=$headers,
+      paginate_delay=$paginate_delay,
+      paginate=(page => f"{$this._page_base}&cursor={page.next_cursor.encode_url()}"
+        if page.next_cursor? not in [null, ""] and page.items.length() >= $limit else null) {
+      read_json raw=true
+      assert type_kind(items?) == "list",
+        message="Sekoia CTI feed response is missing an `items` list"
+      assert next_cursor? == null or type_kind(next_cursor?) == "string",
+        message="Sekoia CTI feed response has a non-string `next_cursor`"
+      assert $cursor == null or items.length() < $limit or next_cursor? != $cursor,
+        message="Sekoia CTI feed repeated the initial cursor on a full page"
+    }
+  }
+  // Abort if the server repeats the same cursor across two full pages instead
+  // of looping indefinitely. A final short page may legitimately echo the last
+  // cursor when no additional items remain.
+  _continued = next_cursor? not in [null, ""] and items.length() >= $limit
+  group next_cursor? {
+    enumerate _seen
+    strict {
+      assert _seen == 0 or not _continued,
+        message="Sekoia CTI feed repeated a cursor across full pages"
+    }
+  }
+  unroll items
+  this = items
+}
