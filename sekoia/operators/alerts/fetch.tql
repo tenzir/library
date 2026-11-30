@@ -1,0 +1,249 @@
+---
+description: |
+  Fetches alerts from the Sekoia Operations Center API (`GET /v1/sic/alerts`)
+  and emits one event per alert with schema `sekoia.alert` after reconciling
+  distinct UUIDs against `total` across the window. Wrap the operator in
+  `every` to poll continuously.
+
+  The operator sorts alerts ascending by `date_field`, requires exactly one
+  JSON response envelope per HTTP request (rejecting bodyless `204`/`200` and
+  multi-document responses), validates `items`, integer `total`, and
+  `has_more` consistency on every page, validates non-empty distinct `uuid`
+  values across pages (aborting on overlapping pages from tied timestamps or
+  concurrent shifts), and fails loudly if any later page returns an unexpected
+  item count or changed `total`.
+
+  The operator buffers all pages of the window in memory to reconcile distinct
+  UUIDs against `total` before emitting, so a validation failure emits zero
+  records. Lowering `limit` changes the number of HTTP requests, not this
+  memory bound. Start with roughly 5-minute alert windows (around 1,000
+  fixture-sized records or fewer per run) and pass `max_items` for backfills
+  to fail fast on unexpectedly large windows.
+
+  When `since` is set and `until` is omitted, `until` is captured once at the
+  start of the run and reused on every page. Neither UUID uniqueness nor total
+  checks prove a snapshot under arbitrary concurrent inserts or deletes; for
+  unattended polling, use overlapping closed windows, retry the same failed
+  window without advancing your checkpoint until downstream delivery succeeds,
+  and deduplicate downstream by tenant, `uuid`, and `updated_at`.
+
+  Pagination, ordering, and envelope parameters (`limit`, `offset`, `sort`,
+  `direction`, `with_count`, `stix`, `cases`, and `date[...]` when `since`
+  is set) are reserved and cannot be overridden via `params`.
+
+  Requires a Sekoia API key with the *View alerts* permission.
+
+  Regional REST API URLs:
+
+  - FRA1 (default): `https://api.sekoia.io`
+  - FRA2: `https://app.fra2.sekoia.io/api`
+  - MCO1: `https://app.mco1.sekoia.io/api`
+  - UAE1: `https://app.uae1.sekoia.io/api`
+  - USA1 / SGP1: pass your workspace API base URL
+args:
+  named:
+    - name: api_key
+      type: secret
+      description: Sekoia workspace API key with the View alerts permission.
+    - name: url
+      type: string
+      default: "https://api.sekoia.io"
+      description: Base URL of the Sekoia REST API for your region.
+    - name: since
+      type: time
+      default: null
+      description: Start of the time range (inclusive) for `date_field`.
+    - name: until
+      type: time
+      default: null
+      description: |
+        End of the time range (inclusive) for `date_field`. Captured once at
+        run start (`now()`) when `since` is set and `until` is omitted.
+    - name: date_field
+      type: string
+      default: "created_at"
+      description: Timestamp field for sorting and time-range filtering (`created_at` or `updated_at`).
+    - name: limit
+      type: int
+      default: 100
+      description: Maximum number of alerts requested per page (does not bound whole-window memory).
+    - name: max_items
+      type: int
+      default: null
+      description: |
+        Optional maximum `total` allowed for a single fetch. When set and page 0
+        advertises more alerts than `max_items`, the operator aborts immediately
+        before fetching further pages so you can split the window.
+    - name: stix
+      type: bool
+      default: false
+      description: Include the STIX bundle attached to each alert.
+    - name: cases
+      type: bool
+      default: false
+      description: Include the cases linked to each alert.
+    - name: params
+      default: {}
+      description: |
+        Additional Sekoia filter query parameters, such as `match[status_name]`,
+        `match[entity_uuid]`, or `range[urgency]`. Reserved pagination,
+        ordering, and envelope keys are rejected.
+---
+
+let $base = $url.trim_end("/")
+let $headers = {Authorization: f"Bearer {$api_key}"}
+let $reserved = [
+  "limit",
+  "offset",
+  "sort",
+  "direction",
+  "with_count",
+  "stix",
+  "cases",
+  ...(["date[created_at]", "date[updated_at]"] if $since != null else []),
+]
+
+from {
+  _since: $since,
+  _until: $until,
+  _user_params: $params,
+}
+_bad_keys = _user_params.keys().where(k => k in $reserved)
+strict {
+  assert $date_field in ["created_at", "updated_at"],
+    message=f"date_field must be created_at or updated_at, got `{$date_field}`"
+  assert $limit >= 1, message=f"limit must be positive, got {$limit}"
+  assert $max_items == null or $max_items >= 1,
+    message=f"max_items must be positive, got {$max_items}"
+  assert _until == null or _since != null, message="until requires since"
+  assert _bad_keys.length() == 0,
+    message=f"params cannot override reserved parameter(s): {_bad_keys.join(", ")}"
+}
+let $range_end = $until else now()
+let $date_param = {
+  "date[created_at]": f"{string($since)},{string($range_end)}",
+} if $since != null and $date_field == "created_at" else (
+  {"date[updated_at]": f"{string($since)},{string($range_end)}"}
+  if $since != null and $date_field == "updated_at" else {}
+)
+this = {
+  _params: {
+    ...$params,
+    limit: $limit,
+    sort: $date_field,
+    direction: "asc",
+    with_count: true,
+    ...({stix: true} if $stix),
+    ...({cases: true} if $cases),
+    ...$date_param,
+  },
+}
+_query = (_params.keys()
+  .map(k => f"{k.encode_url()}={string(_params[k]).encode_url()}")
+  .join("&"))
+
+// Fetch page 0 and require exactly one valid JSON response envelope (a
+// bodyless 204 or multi-document body must fail, never look like empty EOF).
+each {
+  strict {
+    from_http f"{$base}/v1/sic/alerts?{$this._query}&offset=0",
+      headers=$headers {
+      read_json raw=true
+      summarize _envelopes=collect(this)
+      assert _envelopes.length() == 1,
+        message=f"Sekoia alerts page 0 returned {_envelopes.length()} response envelope(s), expected 1"
+      this = _envelopes.first()
+      assert "items" in this.keys() and type_kind(items) == "list",
+        message="Sekoia alerts response is missing an `items` list"
+      assert "total" in this.keys() and type_kind(total) in ["int", "uint"] and total >= 0,
+        message="Sekoia alerts response is missing a non-negative integer `total`"
+      assert has_more? == null or type_kind(has_more?) == "bool",
+        message="Sekoia alerts response has a non-boolean `has_more`"
+      assert items.length() <= total,
+        message=f"Sekoia alerts returned {items.length()} items exceeding total {total}"
+      assert total == 0 or items.length() > 0,
+        message=f"Sekoia alerts returned an empty page while total is {total}"
+      assert has_more? != true or items.length() < total,
+        message=f"Sekoia alerts response is contradictory: has_more=true with {items.length()} of {total} items on page 0"
+      assert has_more? != false or items.length() == total,
+        message=f"Sekoia alerts response is contradictory: has_more=false with only {items.length()} of {total} items on page 0"
+      assert $max_items == null or total <= $max_items,
+        message=f"Sekoia alerts window returned total={total}, exceeding max_items={$max_items}; split the [since, until] window into smaller intervals"
+    }
+  }
+  _step = items.length()
+  _expected_total = total
+  _extra = floor((_expected_total - 1) / _step) if _step > 0 and _expected_total > _step else 0
+  _pages = [
+    {_is_first: true, _query: $this._query, items: items},
+    ...("x,".repeat(_extra).trim_end(",").split(",").map(x => {
+      _is_first: false,
+      _query: $this._query,
+      items: null,
+    }) if _extra > 0 else []),
+  ]
+  unroll _pages
+  this = {..._pages, _step: _step, _extra: _extra, _expected_total: _expected_total}
+  enumerate _p
+  _offset = _p * _step
+  _is_last = _p == _extra
+  _expected_count = (_expected_total - _offset) if _is_last else _step
+}
+
+// Stream each page sequentially, requiring exactly one envelope per page,
+// exact expected item count, consistent total, and consistent has_more.
+each parallel=1 {
+  from $this
+  if _is_first {
+    unroll items
+    this = {_expected_total: _expected_total, item: items}
+  } else {
+    each {
+      strict {
+        from_http f"{$base}/v1/sic/alerts?{$this._query}&offset={$this._offset}",
+          headers=$headers {
+          read_json raw=true
+          summarize _envelopes=collect(this)
+          assert _envelopes.length() == 1,
+            message=f"Sekoia alerts at offset {$this._offset} returned {_envelopes.length()} response envelope(s), expected 1"
+          this = _envelopes.first()
+          assert "items" in this.keys() and type_kind(items) == "list",
+            message="Sekoia alerts response is missing an `items` list"
+          assert "total" in this.keys() and type_kind(total) in ["int", "uint"] and total >= 0,
+            message="Sekoia alerts response is missing a non-negative integer `total`"
+          assert total == $this._expected_total,
+            message=f"Sekoia alerts total changed from {$this._expected_total} to {total} at offset {$this._offset}"
+          assert has_more? == null or type_kind(has_more?) == "bool",
+            message="Sekoia alerts response has a non-boolean `has_more`"
+          assert items.length() == $this._expected_count,
+            message=f"Sekoia alerts returned {items.length()} items at offset {$this._offset}, expected {$this._expected_count}; cannot advance offset without risking skipped records"
+          assert $this._is_last or has_more? != false,
+            message=f"Sekoia alerts reported has_more=false before reaching total {$this._expected_total} at offset {$this._offset}"
+          assert not $this._is_last or has_more? != true,
+            message="Sekoia alerts still reports has_more=true after the expected final offset page"
+        }
+      }
+      unroll items
+      this = {_expected_total: $this._expected_total, item: items}
+    }
+  }
+}
+
+// Reconcile non-empty distinct UUIDs against `total` across all pages before
+// emitting so overlapping pages from tied timestamps fail loudly with zero
+// partial output and exact ascending order is preserved.
+strict {
+  assert type_kind(item.uuid?) == "string" and item.uuid.trim() != "",
+    message="Sekoia alert item is missing a non-empty `uuid`"
+}
+summarize expected=max(_expected_total),
+  received=count(),
+  distinct_uuids=count_distinct(item.uuid),
+  rows=collect(item)
+strict {
+  assert expected == null or (received == expected and distinct_uuids == expected),
+    message=f"Sekoia alerts returned {distinct_uuids} distinct UUIDs across {received} items (expected {expected}); retry the bounded window"
+}
+unroll rows
+this = rows
+@name = "sekoia.alert"
