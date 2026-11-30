@@ -190,7 +190,12 @@ are planned for a later version once validated against a live Sekoia tenant.
 
 Custom IOC collections require a supported Sekoia Defend plan and must be
 linked to an enabled custom CTI rule to check new events and hunt over eligible
-retained history. Start with `dry_run=true` to preview planned actions:
+retained history. Always monitor per-row `action == "failed"` (not just process
+exit status), re-list before manually retrying an ambiguous `POST`, and keep
+in mind that `unchanged` means managed metadata matched—an indicator with a
+future `valid_from` remains scheduled until that time. Supply only desired
+active or scheduled inputs; omitting an indicator or upstream revocation does
+not remove it in v0.3.0. Start with `dry_run=true` to preview planned actions:
 
 ```tql
 every 6h {

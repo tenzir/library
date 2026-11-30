@@ -798,7 +798,7 @@ def _handler(store: Store):
                     stale = store.add_indicator(col_id, {**indicators[0], "description": "wrong-desc"}, defaults)
                     self._json(200, {"items": [stale], "total": 1})
                     return
-                if cname == "tenzir-fault-id-collision-existing":
+                if cname in ("tenzir-fault-id-collision-existing", "tenzir-fault-email-id-collision"):
                     store.writes.append("POST /ioc-collections/<id>/indicators [id-collision-existing]")
                     existing_id = next(iter(store.indicators[col_id]))
                     obs_type, pattern = _classify_ioc(indicators[0]["value"])

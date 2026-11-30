@@ -27,6 +27,17 @@ description: |
     collection ref, validity, STIX type/property, managed metadata), rejects
     global key-to-ID collisions, and never echoes remote HTTP error bodies.
 
+  Operational notes:
+
+  - Monitor per-row `action == "failed"` (the pipeline can exit `0` while
+    reporting individual failed rows). After an ambiguous `POST` failure,
+    re-list the collection before retrying manually.
+  - `unchanged` means managed metadata matched, not necessarily that the
+    indicator is actively matching traffic right now (an indicator with a
+    future `valid_from` remains scheduled until that time).
+  - Supply only desired active or scheduled indicators; omitting an indicator
+    or an upstream revocation does not remove it in v0.3.0.
+
   Requires a Sekoia API key with *View IOC collections* and *Manage IOC
   collections*. Link the collection to an enabled custom CTI rule in Sekoia
   Defend (Advanced/Prime plan) to alert.
@@ -282,14 +293,24 @@ if items.length() == 0 {
           or (i.x_ic_collection_ref? != null and i.x_ic_collection_ref != $this.collection_id)).length() == 0,
           message=f"the listing of collection `{$collection}` contained non-boolean `revoked` or mismatched `x_ic_collection_ref`, so the run stops before any write"
       }
-      this = {all_ids: items.map(i => i.id), ind: items}
-      unroll ind
-      _obs = ind.pattern?.parse_grok($pattern_grok, raw=true)
-      where _obs.value? != null and _obs.object? in $stix_objects and _obs.property? in $stix_props
-      _vu = time(ind.valid_until?) if ind.valid_until? != null else null
+      // Keep all inventory IDs outside the STIX type filter so cross-type
+      // collections (for example email-only when syncing domains) still retain
+      // every existing ID for collision detection.
       this = {
-        all_ids: all_ids,
-        row: {
+        eval_now: $this.eval_now,
+        items: $this.items,
+        invalid_rows: $this.invalid_rows,
+        collection_id: $this.collection_id,
+        all_existing_ids: items.map(i => i.id),
+        ind_items: items,
+      }
+      each {
+        from {ind: $this.ind_items}
+        unroll ind
+        _obs = ind.pattern?.parse_grok($pattern_grok, raw=true)
+        where _obs.value? != null and _obs.object? in $stix_objects and _obs.property? in $stix_props
+        _vu = time(ind.valid_until?) if ind.valid_until? != null else null
+        this = {
           id: ind.id,
           value: _obs.value,
           description: ind.description?,
@@ -297,16 +318,16 @@ if items.length() == 0 {
           valid_until: string(_vu) if _vu != null else null,
           expired: _vu != null and _vu <= $this.eval_now,
           revoked: ind.revoked? == true,
-        },
-      }
-      summarize existing=collect(row), all_ids=first(all_ids)
-      this = {
-        eval_now: $this.eval_now,
-        items: $this.items,
-        invalid_rows: $this.invalid_rows,
-        collection_id: $this.collection_id,
-        existing: existing else [],
-        all_existing_ids: all_ids else [],
+        }
+        summarize existing=collect(this)
+        this = {
+          eval_now: $this.eval_now,
+          items: $this.items,
+          invalid_rows: $this.invalid_rows,
+          collection_id: $this.collection_id,
+          existing: existing else [],
+          all_existing_ids: $this.all_existing_ids,
+        }
       }
     }
   }
@@ -407,9 +428,12 @@ if items.length() == 0 {
     unroll all_out
     this = all_out
   } else {
+    // Keep all_existing_ids once on the snapshot record (never copied per row)
+    // and check global key <-> ID uniqueness via O(N + E) hash grouping.
     work_rows = [
-      ...rows,
+      ...rows.map(r => {...r, kind: "out"}),
       ...invalid_rows.map(r => {
+        kind: "out",
         key: null,
         value: r.value,
         plan: "invalid",
@@ -420,16 +444,27 @@ if items.length() == 0 {
         eval_now: null,
         error: r.error,
       }),
+      ...all_existing_ids.map(id => {
+        kind: "existing",
+        key: null,
+        value: null,
+        plan: "existing",
+        want: null,
+        desc_managed: false,
+        ioc_id: id,
+        collection_id: null,
+        eval_now: null,
+        error: null,
+      }),
     ]
-    existing_ids_list = all_existing_ids
     unroll work_rows
-    this = {...work_rows, existing_ids: existing_ids_list}
+    this = work_rows
 
     if plan == "create" {
       enumerate _idx
       _batch = floor(_idx / $create_chunk)
       summarize _batch, collection_id=first(collection_id), eval_now=first(eval_now),
-        existing_ids=first(existing_ids), rows=collect(this)
+        rows=collect(this)
       each parallel=$parallel {
         from_http f"{$api}/ioc-collections/{$this.collection_id}/indicators",
           method="post",
@@ -455,7 +490,6 @@ if items.length() == 0 {
           rows: $this.rows,
           collection_id: $this.collection_id,
           eval_now: $this.eval_now,
-          existing_ids: $this.existing_ids,
           created: _env.items? if not _http_failed and not _bad_envelope else [],
           http_failed: _http_failed,
           bad_envelope: _bad_envelope,
@@ -479,18 +513,15 @@ if items.length() == 0 {
         and (rows.want.valid_from == null or (c.valid_from? != null and string(time(c.valid_from?)) == rows.want.valid_from))
         and (rows.want.valid_until == null or (c.valid_until? != null and string(time(c.valid_until?)) == rows.want.valid_until))
       ))
-      _cid = _matches.first().id if not http_failed and not bad_envelope and _matches.length() == 1 else null
-      _collides_existing = _cid != null and _cid in existing_ids
-      _ok = _cid != null and not _collides_existing
+      _ok = not http_failed and not bad_envelope and _matches.length() == 1
       this = {
-        key: rows.key,
+        kind: "out",
         value: rows.value,
         action: "created" if _ok else "failed",
-        ioc_id: _cid if _ok else null,
+        ioc_id: _matches.first().id if _ok else null,
         error: ("Sekoia API rejected the create request" if http_failed
           else "create response was empty or malformed" if bad_envelope
           else "create response returned ambiguous duplicate matches" if _matches.length() > 1
-          else "create response returned an ID already owned by another indicator" if _collides_existing
           else "create was not confirmed in the Sekoia response" if not _ok
           else null),
       }
@@ -530,7 +561,7 @@ if items.length() == 0 {
           and ($this.want.valid_from == null or (_env.valid_from? != null and string(time(_env.valid_from?)) == $this.want.valid_from))
           and ($this.want.valid_until == null or (_env.valid_until? != null and string(time(_env.valid_until?)) == $this.want.valid_until)))
         this = {
-          key: $this.key,
+          kind: "out",
           value: $this.value,
           action: "updated" if _confirmed else "failed",
           ioc_id: $this.ioc_id if _confirmed else null,
@@ -542,7 +573,7 @@ if items.length() == 0 {
       }
     } else {
       this = {
-        key: key,
+        kind: kind,
         value: value,
         action: "failed" if plan in ["invalid", "conflict"] else plan,
         ioc_id: ioc_id,
@@ -550,17 +581,37 @@ if items.length() == 0 {
       }
     }
 
-    // Global key <-> ID uniqueness check across all confirmed writes.
-    summarize out_rows=collect(this)
-    id_counts = out_rows.where(r => r.ioc_id != null).map(r => r.ioc_id)
-    unroll out_rows
-    _dup_id = out_rows.ioc_id != null and id_counts.where(x => x == out_rows.ioc_id).length() > 1
-    this = {
-      value: out_rows.value,
-      type: $type,
-      action: "failed" if _dup_id and out_rows.action in ["created", "updated"] else out_rows.action,
-      ioc_id: null if _dup_id and out_rows.action in ["created", "updated"] else out_rows.ioc_id,
-      error: "response returned an indicator ID colliding with another key" if _dup_id and out_rows.action in ["created", "updated"] else out_rows.error,
+    // Global key <-> ID uniqueness check via O(N + E) hash grouping across all
+    // confirmed outputs and all pre-existing inventory IDs (including other
+    // STIX types in the same collection).
+    if ioc_id != null {
+      group ioc_id {
+        summarize grp=collect(this)
+        _has_existing = grp.where(r => r.kind == "existing").length() > 0
+        _out_count = grp.where(r => r.kind == "out").length()
+        _outs = grp.where(r => r.kind == "out")
+        unroll _outs
+        _collides_existing = _outs.action == "created" and _has_existing
+        _dup_id = _outs.action in ["created", "updated"] and _out_count > 1
+        this = {
+          value: _outs.value,
+          type: $type,
+          action: "failed" if _collides_existing or _dup_id else _outs.action,
+          ioc_id: null if _collides_existing or _dup_id else _outs.ioc_id,
+          error: ("create response returned an ID already owned by another indicator" if _collides_existing
+            else "response returned an indicator ID colliding with another key" if _dup_id
+            else _outs.error),
+        }
+      }
+    } else {
+      where kind == "out"
+      this = {
+        value: value,
+        type: $type,
+        action: action,
+        ioc_id: null,
+        error: error,
+      }
     }
   }
 }
