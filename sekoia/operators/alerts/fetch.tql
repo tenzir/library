@@ -1,0 +1,182 @@
+---
+description: |
+  Fetches alerts from the Sekoia Operations Center API (`GET /v1/sic/alerts`)
+  and streams one event per alert with schema `sekoia.alert`. Wrap the operator
+  in `every` to poll continuously.
+
+  The operator sorts alerts ascending by `date_field`, validates every response
+  envelope strictly, advances offsets by the confirmed page size returned on
+  page zero (handling server-side limit caps), and streams pages in order
+  without buffering the entire export.
+
+  Pagination, ordering, and envelope parameters (`limit`, `offset`, `sort`,
+  `direction`, `with_count`, `stix`, `cases`, and `date[...]` when `since`
+  is set) are reserved and cannot be overridden via `params`.
+
+  Requires a Sekoia API key with the *View alerts* permission.
+
+  Regional REST API URLs:
+
+  - FRA1 (default): `https://api.sekoia.io`
+  - FRA2: `https://app.fra2.sekoia.io/api`
+  - MCO1: `https://app.mco1.sekoia.io/api`
+  - UAE1: `https://app.uae1.sekoia.io/api`
+  - USA1 / SGP1: pass your workspace API base URL
+args:
+  named:
+    - name: api_key
+      type: secret
+      description: Sekoia workspace API key with the View alerts permission.
+    - name: url
+      type: string
+      default: "https://api.sekoia.io"
+      description: Base URL of the Sekoia REST API for your region.
+    - name: since
+      type: time
+      default: null
+      description: Start of the time range (inclusive) for `date_field`.
+    - name: until
+      type: time
+      default: null
+      description: |
+        End of the time range (inclusive) for `date_field`. Defaults to
+        `now()` when `since` is set.
+    - name: date_field
+      type: string
+      default: "created_at"
+      description: Timestamp field for sorting and time-range filtering (`created_at` or `updated_at`).
+    - name: limit
+      type: int
+      default: 100
+      description: Maximum number of alerts requested per page.
+    - name: stix
+      type: bool
+      default: false
+      description: Include the STIX bundle attached to each alert.
+    - name: cases
+      type: bool
+      default: false
+      description: Include the cases linked to each alert.
+    - name: params
+      default: {}
+      description: |
+        Additional Sekoia filter query parameters, such as `match[status_name]`,
+        `match[entity_uuid]`, or `range[urgency]`. Reserved pagination,
+        ordering, and envelope keys are rejected.
+---
+
+let $base = $url.trim_end("/")
+let $headers = {Authorization: f"Bearer {$api_key}"}
+let $reserved = [
+  "limit",
+  "offset",
+  "sort",
+  "direction",
+  "with_count",
+  "stix",
+  "cases",
+  ...(["date[created_at]", "date[updated_at]"] if $since != null else []),
+]
+
+from {
+  _since: $since,
+  _until: $until,
+  _user_params: $params,
+}
+_bad_keys = _user_params.keys().where(k => k in $reserved)
+strict {
+  assert $date_field in ["created_at", "updated_at"],
+    message=f"date_field must be created_at or updated_at, got `{$date_field}`"
+  assert $limit >= 1, message=f"limit must be positive, got {$limit}"
+  assert _until == null or _since != null, message="until requires since"
+  assert _bad_keys.length() == 0,
+    message=f"params cannot override reserved parameter(s): {_bad_keys.join(", ")}"
+}
+let $range_end = $until else now()
+let $date_param = {
+  "date[created_at]": f"{string($since)},{string($range_end)}",
+} if $since != null and $date_field == "created_at" else (
+  {"date[updated_at]": f"{string($since)},{string($range_end)}"}
+  if $since != null and $date_field == "updated_at" else {}
+)
+this = {
+  _params: {
+    ...$params,
+    limit: $limit,
+    sort: $date_field,
+    direction: "asc",
+    with_count: true,
+    ...({stix: true} if $stix),
+    ...({cases: true} if $cases),
+    ...$date_param,
+  },
+}
+_query = (_params.keys()
+  .map(k => f"{k.encode_url()}={string(_params[k]).encode_url()}")
+  .join("&"))
+
+// Fetch page 0, validate its envelope strictly, and plan remaining offsets
+// from the confirmed page size so server-side limit caps never skip alerts.
+each {
+  strict {
+    from_http f"{$base}/v1/sic/alerts?{$this._query}&offset=0",
+      headers=$headers {
+      read_json raw=true
+      assert type_kind(items?) == "list",
+        message="Sekoia alerts response is missing an `items` list"
+      assert type_kind(total?) in ["int", "uint"],
+        message="Sekoia alerts response is missing an integer `total`"
+      assert has_more? == null or type_kind(has_more?) == "bool",
+        message="Sekoia alerts response has a non-boolean `has_more`"
+      assert (has_more? != true and total == 0) or items.length() > 0,
+        message="Sekoia alerts returned an empty page while advertising more results"
+    }
+  }
+  _step = items.length()
+  _extra = floor((total - 1) / _step) if _step > 0 and total > _step else 0
+  _pages = [
+    {_is_first: true, _is_last: _extra == 0, _offset: 0, _query: $this._query, items: items},
+    ...("x,".repeat(_extra).trim_end(",").split(",").map(x => {
+      _is_first: false,
+      _is_last: false,
+      _offset: 0,
+      _query: $this._query,
+      items: null,
+    }) if _extra > 0 else []),
+  ]
+  unroll _pages
+  this = {..._pages, _step: _step, _extra: _extra}
+  enumerate _p
+  _offset = _p * _step
+  _is_last = _p == _extra
+}
+
+// Stream each page sequentially so page 0 emits immediately and subsequent
+// pages flow without buffering the entire export.
+each parallel=1 {
+  from $this
+  if _is_first {
+    unroll items
+    this = items
+  } else {
+    each {
+      strict {
+        from_http f"{$base}/v1/sic/alerts?{$this._query}&offset={$this._offset}",
+          headers=$headers {
+          read_json raw=true
+          assert type_kind(items?) == "list",
+            message="Sekoia alerts response is missing an `items` list"
+          assert has_more? == null or type_kind(has_more?) == "bool",
+            message="Sekoia alerts response has a non-boolean `has_more`"
+          assert has_more? != true or items.length() > 0,
+            message="Sekoia alerts returned an empty page while has_more=true"
+          assert not $this._is_last or has_more? != true,
+            message="Sekoia alerts still reports has_more=true after the final offset page"
+        }
+      }
+      unroll items
+      this = items
+    }
+  }
+}
+@name = "sekoia.alert"

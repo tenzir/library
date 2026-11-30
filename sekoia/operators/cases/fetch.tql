@@ -1,0 +1,168 @@
+---
+description: |
+  Fetches investigation cases from the Sekoia Operations Center API
+  (`GET /v1/sic/cases`) and streams one event per case with schema
+  `sekoia.case`. Wrap the operator in `every` to poll continuously.
+
+  The operator sorts cases ascending by `date_field`, validates every response
+  envelope strictly, advances offsets by the confirmed page size returned on
+  page zero (handling server-side limit caps), and streams pages in order
+  without buffering the entire export.
+
+  Pagination, ordering, and envelope parameters (`limit`, `offset`, `sort`,
+  `direction`, `with_assets`, and `date[...]` when `since` is set) are
+  reserved and cannot be overridden via `params`.
+
+  Requires a Sekoia API key with the *View cases* permission.
+
+  Regional REST API URLs:
+
+  - FRA1 (default): `https://api.sekoia.io`
+  - FRA2: `https://app.fra2.sekoia.io/api`
+  - MCO1: `https://app.mco1.sekoia.io/api`
+  - UAE1: `https://app.uae1.sekoia.io/api`
+  - USA1 / SGP1: pass your workspace API base URL
+args:
+  named:
+    - name: api_key
+      type: secret
+      description: Sekoia workspace API key with the View cases permission.
+    - name: url
+      type: string
+      default: "https://api.sekoia.io"
+      description: Base URL of the Sekoia REST API for your region.
+    - name: since
+      type: time
+      default: null
+      description: Start of the time range (inclusive) for `date_field`.
+    - name: until
+      type: time
+      default: null
+      description: |
+        End of the time range (inclusive) for `date_field`. Defaults to
+        `now()` when `since` is set.
+    - name: date_field
+      type: string
+      default: "created_at"
+      description: Timestamp field for sorting and time-range filtering (`created_at`, `updated_at`, or `last_seen_at`).
+    - name: limit
+      type: int
+      default: 100
+      description: Maximum number of cases requested per page.
+    - name: with_assets
+      type: bool
+      default: false
+      description: |
+        Include linked asset UUIDs on each listed case. Sekoia's list-cases
+        API returns at most the first 50 asset UUIDs per case; fetch an
+        individual case if you need more than 50.
+    - name: params
+      default: {}
+      description: |
+        Additional Sekoia filter query parameters, such as `match[priority]`,
+        `match[status_name]`, or `match[tags]`. Reserved pagination, ordering,
+        and envelope keys are rejected.
+---
+
+let $base = $url.trim_end("/")
+let $headers = {Authorization: f"Bearer {$api_key}"}
+let $reserved = [
+  "limit",
+  "offset",
+  "sort",
+  "direction",
+  "with_assets",
+  ...(["date[created_at]", "date[updated_at]", "date[last_seen_at]"] if $since != null else []),
+]
+
+from {
+  _since: $since,
+  _until: $until,
+  _user_params: $params,
+}
+_bad_keys = _user_params.keys().where(k => k in $reserved)
+strict {
+  assert $date_field in ["created_at", "updated_at", "last_seen_at"],
+    message=f"date_field must be created_at, updated_at, or last_seen_at, got `{$date_field}`"
+  assert $limit >= 1, message=f"limit must be positive, got {$limit}"
+  assert _until == null or _since != null, message="until requires since"
+  assert _bad_keys.length() == 0,
+    message=f"params cannot override reserved parameter(s): {_bad_keys.join(", ")}"
+}
+let $range_end = $until else now()
+let $date_param = {
+  "date[created_at]": f"{string($since)},{string($range_end)}",
+} if $since != null and $date_field == "created_at" else (
+  {"date[updated_at]": f"{string($since)},{string($range_end)}"}
+  if $since != null and $date_field == "updated_at" else (
+    {"date[last_seen_at]": f"{string($since)},{string($range_end)}"}
+    if $since != null and $date_field == "last_seen_at" else {}
+  )
+)
+this = {
+  _params: {
+    ...$params,
+    limit: $limit,
+    sort: $date_field,
+    direction: "asc",
+    ...({with_assets: true} if $with_assets),
+    ...$date_param,
+  },
+}
+_query = (_params.keys()
+  .map(k => f"{k.encode_url()}={string(_params[k]).encode_url()}")
+  .join("&"))
+
+each {
+  strict {
+    from_http f"{$base}/v1/sic/cases?{$this._query}&offset=0",
+      headers=$headers {
+      read_json raw=true
+      assert type_kind(items?) == "list",
+        message="Sekoia cases response is missing an `items` list"
+      assert type_kind(total?) in ["int", "uint"],
+        message="Sekoia cases response is missing an integer `total`"
+      assert total == 0 or items.length() > 0,
+        message="Sekoia cases returned an empty page while total > 0"
+    }
+  }
+  _step = items.length()
+  _extra = floor((total - 1) / _step) if _step > 0 and total > _step else 0
+  _pages = [
+    {_is_first: true, _offset: 0, _query: $this._query, items: items},
+    ...("x,".repeat(_extra).trim_end(",").split(",").map(x => {
+      _is_first: false,
+      _offset: 0,
+      _query: $this._query,
+      items: null,
+    }) if _extra > 0 else []),
+  ]
+  unroll _pages
+  this = {..._pages, _step: _step}
+  enumerate _p
+  _offset = _p * _step
+}
+
+each parallel=1 {
+  from $this
+  if _is_first {
+    unroll items
+    this = items
+  } else {
+    each {
+      strict {
+        from_http f"{$base}/v1/sic/cases?{$this._query}&offset={$this._offset}",
+          headers=$headers {
+          read_json raw=true
+          assert type_kind(items?) == "list",
+            message="Sekoia cases response is missing an `items` list"
+          assert items.length() > 0,
+            message="Sekoia cases returned an unexpected empty offset page"
+        }
+      }
+      unroll items
+      this = items
+    }
+  }
+}
+@name = "sekoia.case"
