@@ -1,0 +1,566 @@
+---
+description: |
+  Synchronizes indicators of compromise (IOCs) of one type into a Sekoia IOC
+  Collection in **additive-only** mode and returns one result event per
+  indicator: `{value, type, action, ioc_id, error}` (`created`, `updated`,
+  `unchanged`, or `failed`).
+
+  Creates missing active indicators (batches of up to 100 via `POST`) and
+  updates changed metadata (`PUT`). Never issues `DELETE`. Revocation,
+  expiry-driven retirement, and pruning are planned for a later version once
+  validated against a live Sekoia tenant.
+
+  Safety invariants enforced before and during writes:
+
+  - Validates target collection UUID, name, and optional `community_uuid`,
+    verifies single JSON envelopes and distinct UUIDs on every inventory page,
+    and requires newly created collections (`max_retry_count=0`) to match
+    requested identity and start empty.
+  - Validates inputs against `type` (literal dot-separated ASCII domains <= 253
+    chars, canonical IPs, case-sensitive URLs without `'`/`\\`, 500-char max
+    descriptions, future `valid_until`).
+  - Treats omitted `description` as unmanaged unless `clear_description=true`;
+    reports a `failed` conflict when an existing indicator is expired and
+    `valid_until` is unmanaged.
+  - Disables retries (`max_retry_count=0`) on writes, confirms each create and
+    update against a single JSON envelope (full UUID, active boolean state,
+    collection ref, validity, STIX type/property, managed metadata), rejects
+    global key-to-ID collisions, and never echoes remote HTTP error bodies.
+
+  Requires a Sekoia API key with *View IOC collections* and *Manage IOC
+  collections*. Link the collection to an enabled custom CTI rule in Sekoia
+  Defend (Advanced/Prime plan) to alert.
+args:
+  named:
+    - name: api_key
+      type: secret
+      description: Sekoia API key with View and Manage IOC collections permissions.
+    - name: collection
+      type: string
+      description: Target IOC Collection name or explicit `ioc-collection--<uuid>` ID.
+    - name: type
+      type: string
+      description: "Indicator type: `ip`, `domain`, `url`, `email`, `md5`, `sha1`, `sha256`, `sha512`, or `mac`."
+    - name: value
+      type: field
+      description: Field with the indicator value.
+    - name: url
+      type: string
+      default: "https://api.sekoia.io"
+      description: Base URL of the Sekoia REST API for your region.
+    - name: community_uuid
+      type: string
+      default: null
+      description: Optional Sekoia community UUID to scope name lookup and creation.
+    - name: description
+      type: field
+      default: null
+      description: Optional indicator description (at most 500 chars; unmanaged when omitted unless `clear_description=true`).
+    - name: clear_description
+      type: bool
+      default: false
+      description: Explicitly clear existing descriptions when input description is omitted, null, or empty.
+    - name: valid_from
+      type: field
+      default: null
+      description: Optional validity start time (`time` or ISO 8601 string).
+    - name: valid_until
+      type: field
+      default: null
+      description: Optional future expiry time (`time` or ISO 8601 string; past values fail).
+    - name: parallel
+      type: int
+      default: 8
+      description: Maximum number of concurrent write requests.
+    - name: dry_run
+      type: bool
+      default: false
+      description: Reports planned actions without sending any write request.
+---
+
+let $api = f"{$url.trim_end("/")}/v2/inthreat"
+let $headers = {Authorization: f"Bearer {$api_key}"}
+let $valid_types = ["ip", "domain", "url", "email", "md5", "sha1", "sha256", "sha512", "mac"]
+let $hash_length = {md5: 32, sha1: 40, sha256: 64, sha512: 128}[$type]?
+let $iso8601 = "^[0-9]{4}-[0-9]{2}-[0-9]{2}([T ][0-9]{2}:[0-9]{2}(:[0-9]{2}([.][0-9]+)?)?(Z|[+-][0-9]{2}:?[0-9]{2})?)?$"
+let $mac_re = "^([0-9a-f]{2}:){5}[0-9a-f]{2}$"
+let $domain_re = r"^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z]{2,63}$"
+let $url_re = r"^(https?|ftp)://[^\s'\\]+$"
+let $email_forbidden_re = r"[\s'\\]"
+let $stix_objects = {
+  ip: ["ipv4-addr", "ipv6-addr"],
+  domain: ["domain-name"],
+  url: ["url"],
+  email: ["email-addr"],
+  mac: ["mac-addr"],
+  md5: ["file"],
+  sha1: ["file"],
+  sha256: ["file"],
+  sha512: ["file"],
+}[$type]?
+let $stix_props = {
+  ip: ["value"],
+  domain: ["value"],
+  url: ["value"],
+  email: ["value"],
+  mac: ["value"],
+  md5: ["hashes.MD5", "hashes.'MD5'"],
+  sha1: ["hashes.'SHA-1'", "hashes.SHA-1"],
+  sha256: ["hashes.'SHA-256'", "hashes.SHA-256"],
+  sha512: ["hashes.'SHA-512'", "hashes.SHA-512"],
+}[$type]?
+let $col_id_re = r"^ioc-collection--[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+let $ind_id_re = r"^indicator--[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+let $pattern_grok = r"\[(?<object>[a-z0-9-]+):(?<property>\S+) = '(?<value>[^']*)'\]|.*"
+let $create_chunk = 100
+let $page_limit = 100
+
+// Normalize and validate every input row.
+this = {
+  input: $value.string().trim(),
+  description: $description.string().trim(),
+  valid_from: $valid_from,
+  valid_until: $valid_until,
+}
+value = (input.to_lower() if $type in ["domain", "email", "mac", "md5", "sha1", "sha256", "sha512"]
+  else (ip(input).string() if $type == "ip" else input))
+key = (value if $type == "url" else value.to_lower()) if value != null else null
+valid_from = valid_from.trim() if type_kind(valid_from) == "string" else valid_from
+valid_from_at = (valid_from if type_kind(valid_from) == "time"
+  else (time(valid_from) if type_kind(valid_from) == "string" and valid_from.match_regex($iso8601) else null))
+valid_until = valid_until.trim() if type_kind(valid_until) == "string" else valid_until
+valid_until_at = (valid_until if type_kind(valid_until) == "time"
+  else (time(valid_until) if type_kind(valid_until) == "string" and valid_until.match_regex($iso8601) else null))
+
+error = ("the value is empty" if (input else "") == ""
+  else f"`{input}` is not an IP address" if $type == "ip" and value == null
+  else f"`{input}` is an IP address, not a domain; use `type=\"ip\"`"
+    if $type == "domain" and ip(value) != null
+  else f"`{input}` is not a valid ASCII domain name"
+    if $type == "domain" and (value.length_chars() > 253 or not value.match_regex($domain_re))
+  else f"`{input}` is not a valid URL (must start with http://, https://, or ftp:// without whitespace, apostrophes, or backslashes)"
+    if $type == "url" and not value.match_regex($url_re)
+  else f"`{input}` is not a valid {$type} hash of {$hash_length} hexadecimal digits"
+    if $hash_length != null and (value.length_chars() != $hash_length or not value.match_regex("^[0-9a-f]+$"))
+  else f"`{input}` is not a valid MAC address"
+    if $type == "mac" and not value.match_regex($mac_re)
+  else f"`{input}` is not a valid email address"
+    if $type == "email" and (not ("@" in value) or value.starts_with("@") or value.ends_with("@") or value.match_regex($email_forbidden_re))
+  else "description exceeds Sekoia's 500-character limit"
+    if description != null and description.length_chars() > 500
+  else f"valid_from must be a time or an ISO 8601 string, got `{valid_from}`"
+    if valid_from != null and valid_from_at == null
+  else f"valid_until must be a time or an ISO 8601 string, got `{valid_until}`"
+    if valid_until != null and valid_until_at == null
+  else null)
+
+summarize all_rows=collect({
+  key: key,
+  value: value if value != null else input,
+  description: description if description != "" else null,
+  valid_from: string(valid_from_at) if valid_from_at != null else null,
+  valid_until: string(valid_until_at) if valid_until_at != null else null,
+  valid_until_at: valid_until_at,
+  error: error,
+})
+eval_now = now()
+strict {
+  assert $type in $valid_types,
+    message=f"type must be one of ip, domain, url, email, md5, sha1, sha256, sha512, or mac, got `{$type}`"
+  assert $collection.trim() != "", message="collection must not be empty"
+  assert not $collection.starts_with("ioc-collection--") or $collection.match_regex($col_id_re),
+    message=f"invalid IOC collection ID `{$collection}`"
+  assert $parallel >= 1, message=f"parallel must be positive, got {$parallel}"
+}
+where all_rows.length() > 0
+
+checked_rows = all_rows.map(r => {
+  ...r,
+  error: (r.error if r.error != null
+    else "valid_until is in the past; additive sync only creates or updates active indicators"
+      if r.valid_until_at != null and r.valid_until_at <= eval_now
+    else null),
+})
+this = {
+  eval_now: eval_now,
+  items: checked_rows.where(r => r.error == null),
+  invalid_rows: checked_rows.where(r => r.error != null),
+}
+
+if items.length() == 0 {
+  unroll invalid_rows
+  this = {
+    value: invalid_rows.value,
+    type: $type,
+    action: "failed",
+    ioc_id: null,
+    error: invalid_rows.error,
+  }
+} else {
+  // Resolve and verify the target collection.
+  if $collection.starts_with("ioc-collection--") {
+    this = {
+      eval_now: eval_now,
+      items: items,
+      invalid_rows: invalid_rows,
+      collection_id: $collection,
+      just_created: false,
+    }
+  } else {
+    each {
+      let $comm_query = f"&match%5Bcommunity_uuid%5D={$community_uuid.encode_url()}" if $community_uuid != null else ""
+      sekoia::ioc::internal::list_pages url=f"{$api}/ioc-collections?term={$collection.encode_url()}{$comm_query}&limit={$page_limit}",
+        api_key=$api_key,
+        id_regex=$col_id_re,
+        label=f"Sekoia IOC collections listing for `{$collection}`"
+      strict {
+        assert items.where(c => type_kind(c.name?) != "string").length() == 0,
+          message=f"collection listing for `{$collection}` contained a missing or non-string name"
+      }
+      matches = items.where(c => c.name == $collection and ($community_uuid == null or c.community_uuid? == $community_uuid))
+      strict {
+        assert matches.length() <= 1,
+          message=f"collection name `{$collection}` matched {matches.length()} collections; pass community_uuid or an explicit ioc-collection-- ID"
+      }
+      this = {
+        eval_now: $this.eval_now,
+        items: $this.items,
+        invalid_rows: $this.invalid_rows,
+        collection_id: matches.first().id?,
+        just_created: false,
+      }
+    }
+    if collection_id == null and not $dry_run {
+      each {
+        strict {
+          from_http f"{$api}/ioc-collections",
+            method="post",
+            headers=$headers,
+            max_retry_count=0,
+            body={
+              name: $collection,
+              description: "IOCs synchronized by Tenzir",
+              ...({community_uuid: $community_uuid} if $community_uuid != null),
+            } {
+            read_json raw=true
+            summarize _envelopes=collect(this)
+            assert _envelopes.length() == 1,
+              message=f"Sekoia collection creation returned {_envelopes.length()} response envelope(s), expected 1"
+            this = _envelopes.first()
+            assert type_kind(id?) == "string" and id.match_regex($col_id_re),
+              message="Sekoia did not return a valid IOC collection UUID"
+            assert name? == $collection,
+              message=f"Sekoia collection creation returned mismatched name `{name?}`, expected `{$collection}`"
+            assert $community_uuid == null or community_uuid? == $community_uuid,
+              message=f"Sekoia collection creation returned mismatched community_uuid `{community_uuid?}`, expected `{$community_uuid}`"
+          }
+        }
+        this = {
+          eval_now: $this.eval_now,
+          items: $this.items,
+          invalid_rows: $this.invalid_rows,
+          collection_id: id,
+          just_created: true,
+        }
+      }
+    }
+  }
+
+  // Read and verify the complete existing indicator inventory before any write.
+  if collection_id == null {
+    existing = []
+    all_existing_ids = []
+  } else {
+    each {
+      sekoia::ioc::internal::list_pages url=f"{$api}/ioc-collections/{$this.collection_id}/indicators?limit={$page_limit}",
+        api_key=$api_key,
+        id_regex=$ind_id_re,
+        label=f"Sekoia indicator listing for `{$collection}`",
+        expect_empty=$this.just_created
+      strict {
+        assert items.where(i => (i.revoked? != null and type_kind(i.revoked?) != "bool")
+          or (i.x_ic_collection_ref? != null and i.x_ic_collection_ref != $this.collection_id)).length() == 0,
+          message=f"the listing of collection `{$collection}` contained non-boolean `revoked` or mismatched `x_ic_collection_ref`, so the run stops before any write"
+      }
+      this = {all_ids: items.map(i => i.id), ind: items}
+      unroll ind
+      _obs = ind.pattern?.parse_grok($pattern_grok, raw=true)
+      where _obs.value? != null and _obs.object? in $stix_objects and _obs.property? in $stix_props
+      _vu = time(ind.valid_until?) if ind.valid_until? != null else null
+      this = {
+        all_ids: all_ids,
+        row: {
+          id: ind.id,
+          value: _obs.value,
+          description: ind.description?,
+          valid_from: string(time(ind.valid_from?)) if ind.valid_from? != null else null,
+          valid_until: string(_vu) if _vu != null else null,
+          expired: _vu != null and _vu <= $this.eval_now,
+          revoked: ind.revoked? == true,
+        },
+      }
+      summarize existing=collect(row), all_ids=first(all_ids)
+      this = {
+        eval_now: $this.eval_now,
+        items: $this.items,
+        invalid_rows: $this.invalid_rows,
+        collection_id: $this.collection_id,
+        existing: existing else [],
+        all_existing_ids: all_ids else [],
+      }
+    }
+  }
+
+  // Compute the additive diff inside `each` so `invalid_rows` stays on the
+  // single snapshot record without O(N*M) copying.
+  this = {
+    eval_now: eval_now,
+    collection_id: collection_id,
+    invalid_rows: invalid_rows,
+    all_existing_ids: all_existing_ids,
+    diff_rows: [
+      ...items.map(x => {key: x.key, desired: x, current: null}),
+      ...existing.map(x => {
+        key: (x.value if $type == "url"
+          else ((ip(x.value).string() if $type == "ip" else null) else x.value).to_lower()),
+        desired: null,
+        current: x,
+      }),
+    ],
+  }
+  each {
+    from {rows: $this.diff_rows}
+    unroll rows
+    summarize key=rows.key, desired=collect(rows.desired), currents=collect(rows.current)
+    where desired.length() > 0
+
+    non_revoked = currents.where(x => not x.revoked)
+    active_currents = non_revoked.where(x => not x.expired)
+    expired_currents = non_revoked.where(x => x.expired)
+    strict {
+      assert active_currents.length() <= 1,
+        message=f"collection `{$collection}` contains {active_currents.length()} active indicators with identity `{key}`; resolve duplicates before syncing"
+    }
+    current_active = active_currents.first()
+    current_expired = expired_currents.first() if current_active == null else null
+
+    value = desired.map(x => x.value).sort().first()
+    want = {
+      description: desired.map(x => x.description).where(x => x != null).sort().first(),
+      valid_from: desired.map(x => x.valid_from).where(x => x != null).sort().first(),
+      valid_until: desired.map(x => x.valid_until).where(x => x != null).sort().first(),
+    }
+    desc_managed = want.description != null or $clear_description
+    expired_conflict = current_active == null and current_expired != null and want.valid_until == null
+    target_existing = current_active if current_active != null else (current_expired if not expired_conflict else null)
+    desc_changed = target_existing != null and desc_managed and (want.description else "") != (target_existing.description? else "")
+    content_changed = target_existing != null and (
+      current_expired != null
+      or desc_changed
+      or (want.valid_from != null and want.valid_from != target_existing.valid_from)
+      or (want.valid_until != null and want.valid_until != target_existing.valid_until)
+    )
+
+    plan = ("conflict" if expired_conflict
+      else "create" if target_existing == null
+      else "update" if content_changed
+      else "unchanged")
+    this = {
+      key: key,
+      value: value,
+      plan: plan,
+      want: want,
+      desc_managed: desc_managed,
+      ioc_id: current_expired.id if expired_conflict else target_existing.id?,
+      collection_id: $this.collection_id,
+      eval_now: $this.eval_now,
+      error: "existing indicator is expired and valid_until is unmanaged" if expired_conflict else null,
+    }
+    summarize planned_rows=collect(this)
+    this = {
+      rows: planned_rows else [],
+      invalid_rows: $this.invalid_rows,
+      all_existing_ids: $this.all_existing_ids,
+    }
+  }
+
+  if $dry_run {
+    all_out = [
+      ...rows.map(r => {
+        value: r.value,
+        type: $type,
+        action: ("created" if r.plan == "create"
+          else "updated" if r.plan == "update"
+          else "failed" if r.plan == "conflict"
+          else r.plan),
+        ioc_id: r.ioc_id,
+        error: r.error,
+      }),
+      ...invalid_rows.map(r => {
+        value: r.value,
+        type: $type,
+        action: "failed",
+        ioc_id: null,
+        error: r.error,
+      }),
+    ]
+    unroll all_out
+    this = all_out
+  } else {
+    work_rows = [
+      ...rows,
+      ...invalid_rows.map(r => {
+        key: null,
+        value: r.value,
+        plan: "invalid",
+        want: null,
+        desc_managed: false,
+        ioc_id: null,
+        collection_id: null,
+        eval_now: null,
+        error: r.error,
+      }),
+    ]
+    existing_ids_list = all_existing_ids
+    unroll work_rows
+    this = {...work_rows, existing_ids: existing_ids_list}
+
+    if plan == "create" {
+      enumerate _idx
+      _batch = floor(_idx / $create_chunk)
+      summarize _batch, collection_id=first(collection_id), eval_now=first(eval_now),
+        existing_ids=first(existing_ids), rows=collect(this)
+      each parallel=$parallel {
+        from_http f"{$api}/ioc-collections/{$this.collection_id}/indicators",
+          method="post",
+          headers=$headers,
+          max_retry_count=0,
+          body={
+            indicators: $this.rows.map(r => {
+              value: r.value,
+              ...({description: r.want.description} if r.want.description != null),
+              ...({valid_from: r.want.valid_from} if r.want.valid_from != null),
+              ...({valid_until: r.want.valid_until} if r.want.valid_until != null),
+            }),
+            default_fields: {},
+          },
+          error_field=error {
+          read_json raw=true
+        }
+        summarize envelopes=collect(this)
+        _env = envelopes.first()
+        _http_failed = envelopes.length() == 1 and _env.error? != null
+        _bad_envelope = envelopes.length() != 1 or (not _http_failed and (not ("items" in _env.keys()) or type_kind(_env.items) != "list"))
+        this = {
+          rows: $this.rows,
+          collection_id: $this.collection_id,
+          eval_now: $this.eval_now,
+          existing_ids: $this.existing_ids,
+          created: _env.items? if not _http_failed and not _bad_envelope else [],
+          http_failed: _http_failed,
+          bad_envelope: _bad_envelope,
+        }
+      }
+      unroll rows
+      _matches = created.where(c => (
+        type_kind(c.id?) == "string"
+        and c.id.match_regex($ind_id_re)
+        and (c.revoked? == null or (type_kind(c.revoked?) == "bool" and c.revoked == false))
+        and (c.x_ic_collection_ref? == null or c.x_ic_collection_ref == collection_id)
+        and (c.valid_until? == null or time(c.valid_until?) > eval_now)
+        and c.pattern?.parse_grok($pattern_grok, raw=true).object? in $stix_objects
+        and c.pattern?.parse_grok($pattern_grok, raw=true).property? in $stix_props
+        and (
+          (c.pattern?.parse_grok($pattern_grok, raw=true).value? if $type == "url"
+            else ((ip(c.pattern?.parse_grok($pattern_grok, raw=true).value?).string() if $type == "ip" else null)
+              else c.pattern?.parse_grok($pattern_grok, raw=true).value?).to_lower()) == rows.key
+        )
+        and (rows.want.description == null or (c.description? else "") == rows.want.description)
+        and (rows.want.valid_from == null or (c.valid_from? != null and string(time(c.valid_from?)) == rows.want.valid_from))
+        and (rows.want.valid_until == null or (c.valid_until? != null and string(time(c.valid_until?)) == rows.want.valid_until))
+      ))
+      _cid = _matches.first().id if not http_failed and not bad_envelope and _matches.length() == 1 else null
+      _collides_existing = _cid != null and _cid in existing_ids
+      _ok = _cid != null and not _collides_existing
+      this = {
+        key: rows.key,
+        value: rows.value,
+        action: "created" if _ok else "failed",
+        ioc_id: _cid if _ok else null,
+        error: ("Sekoia API rejected the create request" if http_failed
+          else "create response was empty or malformed" if bad_envelope
+          else "create response returned ambiguous duplicate matches" if _matches.length() > 1
+          else "create response returned an ID already owned by another indicator" if _collides_existing
+          else "create was not confirmed in the Sekoia response" if not _ok
+          else null),
+      }
+    } else if plan == "update" {
+      each parallel=$parallel {
+        from_http f"{$api}/ioc-collections/{$this.collection_id}/indicators/{$this.ioc_id}",
+          method="put",
+          headers=$headers,
+          max_retry_count=0,
+          body={
+            ...({description: $this.want.description else ""} if $this.desc_managed),
+            ...({valid_from: $this.want.valid_from} if $this.want.valid_from != null),
+            ...({valid_until: $this.want.valid_until} if $this.want.valid_until != null),
+          },
+          error_field=error {
+          read_json raw=true
+        }
+        summarize envelopes=collect(this)
+        _env = envelopes.first()
+        _http_failed = envelopes.length() == 1 and _env.error? != null
+        _bad_envelope = envelopes.length() != 1
+        _obs = _env.pattern?.parse_grok($pattern_grok, raw=true) if not _http_failed and not _bad_envelope else null
+        _key_ok = (_obs?.value? != null
+          and _obs.object? in $stix_objects
+          and _obs.property? in $stix_props
+          and ((_obs.value if $type == "url"
+            else ((ip(_obs.value).string() if $type == "ip" else null) else _obs.value).to_lower()) == $this.key))
+        _confirmed = (not _http_failed
+          and not _bad_envelope
+          and type_kind(_env.id?) == "string"
+          and _env.id == $this.ioc_id
+          and (_env.revoked? == null or (type_kind(_env.revoked?) == "bool" and _env.revoked == false))
+          and (_env.x_ic_collection_ref? == null or _env.x_ic_collection_ref == $this.collection_id)
+          and (_env.valid_until? == null or time(_env.valid_until?) > $this.eval_now)
+          and _key_ok
+          and (not $this.desc_managed or (_env.description? else "") == ($this.want.description else ""))
+          and ($this.want.valid_from == null or (_env.valid_from? != null and string(time(_env.valid_from?)) == $this.want.valid_from))
+          and ($this.want.valid_until == null or (_env.valid_until? != null and string(time(_env.valid_until?)) == $this.want.valid_until)))
+        this = {
+          key: $this.key,
+          value: $this.value,
+          action: "updated" if _confirmed else "failed",
+          ioc_id: $this.ioc_id if _confirmed else null,
+          error: ("Sekoia API rejected the update request" if _http_failed
+            else "update response was empty or malformed" if _bad_envelope
+            else "update was not confirmed in the Sekoia response" if not _confirmed
+            else null),
+        }
+      }
+    } else {
+      this = {
+        key: key,
+        value: value,
+        action: "failed" if plan in ["invalid", "conflict"] else plan,
+        ioc_id: ioc_id,
+        error: error,
+      }
+    }
+
+    // Global key <-> ID uniqueness check across all confirmed writes.
+    summarize out_rows=collect(this)
+    id_counts = out_rows.where(r => r.ioc_id != null).map(r => r.ioc_id)
+    unroll out_rows
+    _dup_id = out_rows.ioc_id != null and id_counts.where(x => x == out_rows.ioc_id).length() > 1
+    this = {
+      value: out_rows.value,
+      type: $type,
+      action: "failed" if _dup_id and out_rows.action in ["created", "updated"] else out_rows.action,
+      ioc_id: null if _dup_id and out_rows.action in ["created", "updated"] else out_rows.ioc_id,
+      error: "response returned an indicator ID colliding with another key" if _dup_id and out_rows.action in ["created", "updated"] else out_rows.error,
+    }
+  }
+}

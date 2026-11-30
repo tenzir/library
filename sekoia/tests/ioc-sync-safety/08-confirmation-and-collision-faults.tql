@@ -1,0 +1,33 @@
+// Verifies strict confirmation and global ID-collision rejection across all
+// adversarial write responses, plus expired-existing conflict and commit-503.
+from {col: "tenzir-expired-existing", rows: [{domain: "expired.example.com", info: null}]},
+  {col: "tenzir-fault-post-204", rows: [{domain: "new.example.com", info: null}]},
+  {col: "tenzir-fault-put-204", rows: [{domain: "keep.example.com", info: "new"}]},
+  {col: "tenzir-fault-empty-create", rows: [{domain: "new.example.com", info: null}]},
+  {col: "tenzir-fault-wrong-type-create", rows: [{domain: "new.example.com", info: null}]},
+  {col: "tenzir-fault-revoked-create", rows: [{domain: "new.example.com", info: null}]},
+  {col: "tenzir-fault-string-revoked", rows: [{domain: "new.example.com", info: null}]},
+  {col: "tenzir-fault-bare-id", rows: [{domain: "new.example.com", info: null}]},
+  {col: "tenzir-fault-expired-create", rows: [{domain: "new.example.com", info: null}]},
+  {col: "tenzir-fault-wrong-col-ref", rows: [{domain: "new.example.com", info: null}]},
+  {col: "tenzir-fault-dup-match-create", rows: [{domain: "new.example.com", info: null}]},
+  {col: "tenzir-fault-stale-meta-create", rows: [{domain: "new.example.com", info: "expected"}]},
+  {col: "tenzir-fault-revoked-put", rows: [{domain: "keep.example.com", info: "new"}]},
+  {col: "tenzir-fault-id-collision-existing", rows: [{domain: "new.example.com", info: null}]},
+  {col: "tenzir-fault-id-collision-batch", rows: [{domain: "one.example.com", info: null}, {domain: "two.example.com", info: null}]},
+  {col: "tenzir-fault-commit-then-503", rows: [{domain: "new.example.com", info: null}]}
+each parallel=1 {
+  from {rows: $this.rows}
+  unroll rows
+  this = rows
+  sekoia::ioc::sync api_key=env("SEKOIA_API_KEY"),
+    url=env("SEKOIA_URL"),
+    collection=$this.col,
+    community_uuid="00000000-0000-0000-0000-000000000001",
+    type="domain",
+    value=domain,
+    description=info,
+    parallel=1
+  this = {col: $this.col, value: value, action: action, ioc_id: ioc_id, error: error}
+}
+sort col, value
