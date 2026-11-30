@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import gzip
+import ipaddress
 import json
+import re
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -17,7 +19,12 @@ API_KEY = "test-sekoia-api-key"
 INTAKE_KEY = "test-sekoia-intake-key"
 SENTINEL_API_KEY = "sekoia-sentinel-api-secret-do-not-leak-9f3a"
 SENTINEL_INTAKE_KEY = "sekoia-sentinel-intake-secret-do-not-leak-7c2b"
+DEFAULT_COMMUNITY = "00000000-0000-0000-0000-000000000001"
+TIMESTAMP = "2026-01-15T12:00:00Z"
 INPUTS = Path(__file__).parents[1] / "tests" / "inputs"
+
+MAC_RE = re.compile(r"^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$")
+HEX_RE = re.compile(r"^[0-9a-fA-F]+$")
 
 
 def _load_json(name: str, default):
@@ -36,14 +43,114 @@ def _parse_iso(ts: str) -> datetime:
     return dt
 
 
+def _classify_ioc(value: str) -> tuple[str, str]:
+    v = value.strip()
+    try:
+        addr = ipaddress.ip_address(v)
+        if isinstance(addr, ipaddress.IPv4Address):
+            return "ipv4-addr", f"[ipv4-addr:value = '{addr}']"
+        return "ipv6-addr", f"[ipv6-addr:value = '{addr}']"
+    except ValueError:
+        pass
+    if v.startswith(("http://", "https://", "ftp://")):
+        return "url", f"[url:value = '{v}']"
+    if MAC_RE.fullmatch(v):
+        low = v.lower()
+        return "mac-addr", f"[mac-addr:value = '{low}']"
+    if "@" in v and "/" not in v:
+        low = v.lower()
+        return "email-addr", f"[email-addr:value = '{low}']"
+    if HEX_RE.fullmatch(v):
+        low = v.lower()
+        hash_map = {32: "MD5", 40: "SHA-1", 64: "SHA-256", 128: "SHA-512"}
+        if len(low) in hash_map:
+            algo = hash_map[len(low)]
+            prop = f"file:hashes.{algo}" if algo == "MD5" else f"file:hashes.'{algo}'"
+            return "file", f"[{prop} = '{low}']"
+    low = v.lower()
+    return "domain-name", f"[domain-name:value = '{low}']"
+
+
 class Store:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.intake_batches: list[dict] = []
         self.intake_429_remaining: int = 0
         self.intake_413_limit: int | None = None
+        self.collections: dict[str, dict] = {}
+        self.indicators: dict[str, dict[str, dict]] = {}
+        self.writes: list[str] = []
         self.requests: dict[str, int] = {}
         self.cti_repeated_cursor_hits: int = 0
+        self.commit_503_done: bool = False
+
+    def collection_by_name(
+        self, name: str, community_uuid: str | None = None
+    ) -> dict | None:
+        for col in self.collections.values():
+            if col["name"] == name and (
+                community_uuid is None or col["community_uuid"] == community_uuid
+            ):
+                return col
+        return None
+
+    def create_collection(
+        self,
+        name: str,
+        description: str = "",
+        community_uuid: str | None = None,
+    ) -> dict:
+        comm = community_uuid or DEFAULT_COMMUNITY
+        col_id = f"ioc-collection--{uuid.uuid5(uuid.NAMESPACE_URL, f'sekoia/collection/{comm}/{name}')}"
+        col = {
+            "id": col_id,
+            "name": name,
+            "description": description,
+            "created": TIMESTAMP,
+            "modified": TIMESTAMP,
+            "created_by": "identity--tenzir-test",
+            "modified_by": "identity--tenzir-test",
+            "community_uuid": comm,
+            "available_for_sub_communities": False,
+        }
+        self.collections[col_id] = col
+        self.indicators.setdefault(col_id, {})
+        return col
+
+    def add_indicator(self, col_id: str, entry: dict, defaults: dict) -> dict:
+        value = entry["value"]
+        if "pattern" in entry:
+            pattern = entry["pattern"]
+            obs_type = entry.get("observable_type", "file")
+        else:
+            obs_type, pattern = _classify_ioc(value)
+        salt = entry.get("id_salt", "")
+        ind_id = entry.get("id") or (
+            f"indicator--{uuid.uuid5(uuid.NAMESPACE_URL, f'sekoia/{col_id}/{pattern}{salt}')}"
+        )
+        desc = entry.get("description", defaults.get("description"))
+        valid_from = entry.get("valid_from", defaults.get("valid_from", TIMESTAMP))
+        valid_until = entry.get("valid_until", defaults.get("valid_until"))
+        ind = {
+            "id": ind_id,
+            "type": "indicator",
+            "spec_version": "2.1",
+            "created": TIMESTAMP,
+            "modified": TIMESTAMP,
+            "revoked": entry.get("revoked", False),
+            "lang": "en",
+            "name": value,
+            "description": desc,
+            "pattern": pattern,
+            "pattern_type": "stix",
+            "valid_from": valid_from,
+            "valid_until": valid_until,
+            "x_ic_observable_types": [obs_type],
+            "x_ic_collection_ref": entry.get("x_ic_collection_ref", col_id),
+            "x_ic_deprecated": False,
+        }
+        self.indicators.setdefault(col_id, {})[ind_id] = ind
+        return ind
 
 
 def _handler(store: Store):
@@ -61,6 +168,13 @@ def _handler(store: Store):
             if path == "/_test/intake":
                 with store.lock:
                     self._json(200, {"batches": list(store.intake_batches)})
+                return
+            if path == "/_test/writes":
+                with store.lock:
+                    self._json(
+                        200,
+                        {"writes": list(store.writes), "requests": dict(store.requests)},
+                    )
                 return
             if path == "/_test/stats":
                 with store.lock:
@@ -85,6 +199,11 @@ def _handler(store: Store):
                 self._list_cti_objects(feed_id, query)
             elif path == "/v2/inthreat/indicators/context":
                 self._lookup_cti_context(query)
+            elif path == "/v2/inthreat/ioc-collections":
+                self._list_ioc_collections(query)
+            elif path.startswith("/v2/inthreat/ioc-collections/") and path.endswith("/indicators"):
+                col_id = path[len("/v2/inthreat/ioc-collections/") : -len("/indicators")]
+                self._list_collection_indicators(col_id, query)
             else:
                 self._json(404, {"message": f"Not found: {path}"})
 
@@ -105,11 +224,52 @@ def _handler(store: Store):
                 self._json(200, {"ok": True})
                 return
 
+            if path == "/_test/seed":
+                data = self._json_body()
+                comm = data.get("community_uuid", DEFAULT_COMMUNITY)
+                with store.lock:
+                    col = store.collection_by_name(data["name"], comm) or store.create_collection(
+                        data["name"], data.get("description", ""), comm
+                    )
+                    for entry in data.get("indicators", []):
+                        store.add_indicator(col["id"], entry, {})
+                    for idx in range(data.get("bulk_domains", 0)):
+                        store.add_indicator(col["id"], {"value": f"d{idx:04d}.bulk.example"}, {})
+                self._json(200, {"collection_id": col["id"], "community_uuid": comm})
+                return
+
             if path in ("/jsons", "/api/v1/intake-http/jsons"):
                 self._handle_intake_jsons(path)
                 return
 
+            if not self._bearer_ok():
+                return
+
+            if path == "/v2/inthreat/ioc-collections":
+                self._create_ioc_collection()
+            elif path.startswith("/v2/inthreat/ioc-collections/") and path.endswith("/indicators"):
+                col_id = path[len("/v2/inthreat/ioc-collections/") : -len("/indicators")]
+                self._create_collection_indicators(col_id)
+            else:
+                self._json(404, {"message": f"Not found: {path}"})
+
+        def do_PUT(self) -> None:
+            parsed = urlsplit(self.path)
+            path = parsed.path.rstrip("/") or "/"
+            if not self._bearer_ok():
+                return
+            m = re.fullmatch(
+                r"/v2/inthreat/ioc-collections/([^/]+)/indicators/([^/]+)", path
+            )
+            if m:
+                self._update_collection_indicator(m.group(1), m.group(2))
+                return
             self._json(404, {"message": f"Not found: {path}"})
+
+        def do_DELETE(self) -> None:
+            with store.lock:
+                store.writes.append(f"DELETE {self.path}")
+            self._json(405, {"message": "DELETE is not expected in additive-only v0.3.0"})
 
         # --- HTTP Intake ---
         def _handle_intake_jsons(self, path: str) -> None:
@@ -473,16 +633,286 @@ def _handler(store: Store):
             matched = cti_context.get(key, [])
             self._json(200, {"items": matched, "has_more": False})
 
+        # --- IOC Collections (additive-only) ---
+        def _list_ioc_collections(self, query: dict[str, list[str]]) -> None:
+            term = query.get("term", [None])[0]
+            if term == "tenzir-fault-col-204":
+                self._empty_204()
+                return
+            if term == "tenzir-fault-null-col-id":
+                self._json(200, {"items": [{"id": None, "name": "tenzir-fault-null-col-id"}], "total": 1})
+                return
+            comm_filter = query.get("match[community_uuid]", [None])[0]
+            limit = int(query.get("limit", ["20"])[0])
+            offset = int(query.get("offset", ["0"])[0])
+            with store.lock:
+                cols = sorted(
+                    store.collections.values(),
+                    key=lambda c: (c["name"], c["community_uuid"]),
+                )
+                if term:
+                    cols = [c for c in cols if term.lower() in c["name"].lower()]
+                if comm_filter:
+                    allowed = set(comm_filter.split(","))
+                    cols = [c for c in cols if c["community_uuid"] in allowed]
+                total = len(cols)
+                page = cols[offset : offset + limit]
+            self._json(200, {"items": page, "total": total})
+
+        def _create_ioc_collection(self) -> None:
+            data = self._json_body()
+            name = data.get("name")
+            if not name:
+                self._json(400, {"message": "name is required"})
+                return
+            with store.lock:
+                store.writes.append(f"POST /ioc-collections ({name})")
+                if name == "tenzir-fault-wrong-target-create":
+                    wrong = store.create_collection(
+                        "wrong-customer-collection", "", "00000000-0000-0000-0000-000000009999"
+                    )
+                    self._json(201, wrong)
+                    return
+                if name == "tenzir-fault-nonempty-created":
+                    col = store.create_collection(name, data.get("description", ""), data.get("community_uuid"))
+                    store.add_indicator(col["id"], {"value": "preexisting.example.com"}, {})
+                    self._json(201, col)
+                    return
+                col = store.create_collection(name, data.get("description", ""), data.get("community_uuid"))
+            self._json(201, col)
+
+        def _list_collection_indicators(
+            self, col_id: str, query: dict[str, list[str]]
+        ) -> None:
+            limit = int(query.get("limit", ["20"])[0])
+            offset = int(query.get("offset", ["0"])[0])
+            with store.lock:
+                col = store.collections.get(col_id)
+                if col is None:
+                    self._json(404, {"message": f"Unknown IOC collection: {col_id}"})
+                    return
+                inds = sorted(store.indicators.get(col_id, {}).values(), key=lambda i: i["id"])
+                name = col["name"]
+                if name == "tenzir-fault-ind-204":
+                    self._empty_204()
+                    return
+                if name == "tenzir-fault-missing-total":
+                    self._json(200, {"items": inds[:1], "has_more": True})
+                    return
+                if name == "tenzir-fault-contradictory-has-more":
+                    self._json(200, {"items": inds[:1], "total": 1, "has_more": True})
+                    return
+                if name == "tenzir-fault-null-ind-id":
+                    bad = [dict(inds[0]), {**inds[1], "id": None}]
+                    self._json(200, {"items": bad, "total": 2, "has_more": False})
+                    return
+                if name == "tenzir-fault-overlapping":
+                    self._json(200, {"items": inds[:1], "total": 2, "has_more": offset + 1 < 2})
+                    return
+                total = len(inds)
+                page = inds[offset : offset + limit]
+                if name == "tenzir-fault-truncated":
+                    total = total + 5
+            self._json(
+                200,
+                {"items": page, "total": total, "has_more": offset + len(page) < total},
+            )
+
+        def _create_collection_indicators(self, col_id: str) -> None:
+            data = self._json_body()
+            indicators = data.get("indicators")
+            defaults = data.get("default_fields")
+            if not isinstance(indicators, list) or not isinstance(defaults, dict):
+                self._json(400, {"message": "indicators (list) and default_fields (object) are required"})
+                return
+            if len(indicators) == 0 or len(indicators) > 100:
+                self._json(400, {"message": "indicators must contain between 1 and 100 items"})
+                return
+            with store.lock:
+                col = store.collections.get(col_id)
+                if col is None:
+                    self._json(404, {"message": "Unknown IOC collection"})
+                    return
+                cname = col["name"]
+                if cname == "tenzir-fault-echo-400":
+                    auth = self.headers.get("Authorization", "")
+                    self._json(400, {"message": f"Rejected request with auth={auth}"})
+                    return
+                if cname == "tenzir-fault-empty-create":
+                    store.writes.append("POST /ioc-collections/<id>/indicators [empty]")
+                    self._json(200, {"items": [], "total": 0})
+                    return
+                if cname == "tenzir-fault-post-204":
+                    store.writes.append("POST /ioc-collections/<id>/indicators [204]")
+                    self._empty_204()
+                    return
+                if cname == "tenzir-fault-wrong-type-create":
+                    store.writes.append("POST /ioc-collections/<id>/indicators [wrong-type]")
+                    v = indicators[0]["value"]
+                    wrong = store.add_indicator(
+                        col_id,
+                        {"value": v, "pattern": f"[file:name = '{v}']", "observable_type": "file"},
+                        defaults,
+                    )
+                    self._json(200, {"items": [wrong], "total": 1})
+                    return
+                if cname == "tenzir-fault-revoked-create":
+                    store.writes.append("POST /ioc-collections/<id>/indicators [revoked]")
+                    rev = store.add_indicator(col_id, {**indicators[0], "revoked": True}, defaults)
+                    self._json(200, {"items": [rev], "total": 1})
+                    return
+                if cname == "tenzir-fault-string-revoked":
+                    store.writes.append("POST /ioc-collections/<id>/indicators [string-revoked]")
+                    bad = store.add_indicator(col_id, {**indicators[0], "revoked": "true"}, defaults)
+                    self._json(200, {"items": [bad], "total": 1})
+                    return
+                if cname == "tenzir-fault-bare-id":
+                    store.writes.append("POST /ioc-collections/<id>/indicators [bare-id]")
+                    bad = store.add_indicator(col_id, {**indicators[0], "id": "indicator--"}, defaults)
+                    self._json(200, {"items": [bad], "total": 1})
+                    return
+                if cname == "tenzir-fault-expired-create":
+                    store.writes.append("POST /ioc-collections/<id>/indicators [expired]")
+                    bad = store.add_indicator(
+                        col_id, {**indicators[0], "valid_until": "2020-01-01T00:00:00Z"}, defaults
+                    )
+                    self._json(200, {"items": [bad], "total": 1})
+                    return
+                if cname == "tenzir-fault-wrong-col-ref":
+                    store.writes.append("POST /ioc-collections/<id>/indicators [wrong-col-ref]")
+                    bad = store.add_indicator(
+                        col_id,
+                        {**indicators[0], "x_ic_collection_ref": "ioc-collection--00000000-0000-4000-8000-999999999999"},
+                        defaults,
+                    )
+                    self._json(200, {"items": [bad], "total": 1})
+                    return
+                if cname == "tenzir-fault-dup-match-create":
+                    store.writes.append("POST /ioc-collections/<id>/indicators [dup]")
+                    d1 = store.add_indicator(col_id, {**indicators[0], "id_salt": "-a"}, defaults)
+                    d2 = store.add_indicator(col_id, {**indicators[0], "id_salt": "-b"}, defaults)
+                    self._json(200, {"items": [d1, d2], "total": 2})
+                    return
+                if cname == "tenzir-fault-stale-meta-create":
+                    store.writes.append("POST /ioc-collections/<id>/indicators [stale-meta]")
+                    stale = store.add_indicator(col_id, {**indicators[0], "description": "wrong-desc"}, defaults)
+                    self._json(200, {"items": [stale], "total": 1})
+                    return
+                if cname in ("tenzir-fault-id-collision-existing", "tenzir-fault-email-id-collision"):
+                    store.writes.append("POST /ioc-collections/<id>/indicators [id-collision-existing]")
+                    existing_id = next(iter(store.indicators[col_id]))
+                    obs_type, pattern = _classify_ioc(indicators[0]["value"])
+                    colliding = {
+                        "id": existing_id,
+                        "type": "indicator",
+                        "spec_version": "2.1",
+                        "created": TIMESTAMP,
+                        "modified": TIMESTAMP,
+                        "revoked": False,
+                        "name": indicators[0]["value"],
+                        "pattern": pattern,
+                        "pattern_type": "stix",
+                        "valid_from": TIMESTAMP,
+                        "x_ic_observable_types": [obs_type],
+                        "x_ic_collection_ref": col_id,
+                    }
+                    self._json(200, {"items": [colliding], "total": 1})
+                    return
+                if cname == "tenzir-fault-id-collision-batch":
+                    store.writes.append("POST /ioc-collections/<id>/indicators [id-collision-batch]")
+                    shared_id = "indicator--12345678-1234-4234-8234-123456789abc"
+                    items_out = []
+                    for entry in indicators:
+                        obs_type, pattern = _classify_ioc(entry["value"])
+                        items_out.append({
+                            "id": shared_id,
+                            "type": "indicator",
+                            "spec_version": "2.1",
+                            "created": TIMESTAMP,
+                            "modified": TIMESTAMP,
+                            "revoked": False,
+                            "name": entry["value"],
+                            "pattern": pattern,
+                            "pattern_type": "stix",
+                            "valid_from": TIMESTAMP,
+                            "x_ic_observable_types": [obs_type],
+                            "x_ic_collection_ref": col_id,
+                        })
+                    self._json(200, {"items": items_out, "total": len(items_out)})
+                    return
+                if cname == "tenzir-fault-commit-then-503":
+                    store.writes.append("POST /ioc-collections/<id>/indicators [commit-503]")
+                    salt = "-first" if not store.commit_503_done else "-replay"
+                    ind = store.add_indicator(col_id, {**indicators[0], "id_salt": salt}, defaults)
+                    if not store.commit_503_done:
+                        store.commit_503_done = True
+                        self._json(503, {"message": "Temporary error after commit"})
+                    else:
+                        self._json(200, {"items": [ind], "total": 1})
+                    return
+                store.writes.append(f"POST /ioc-collections/<id>/indicators ({len(indicators)})")
+                created = []
+                for entry in indicators:
+                    if not entry.get("value"):
+                        self._json(400, {"message": "indicator value is required"})
+                        return
+                    desc = entry.get("description")
+                    if desc is not None and len(desc) > 500:
+                        self._json(400, {"message": "description exceeds 500 characters"})
+                        return
+                    created.append(store.add_indicator(col_id, entry, defaults))
+            self._json(200, {"items": created, "total": len(created)})
+
+        def _update_collection_indicator(self, col_id: str, ind_id: str) -> None:
+            data = self._json_body()
+            with store.lock:
+                col = store.collections.get(col_id)
+                ind = store.indicators.get(col_id, {}).get(ind_id)
+                if col is None or ind is None:
+                    self._json(404, {"message": "Unknown collection or indicator"})
+                    return
+                if col["name"] == "tenzir-fault-echo-400":
+                    auth = self.headers.get("Authorization", "")
+                    self._json(400, {"message": f"Rejected update with auth={auth}"})
+                    return
+                if col["name"] == "tenzir-fault-put-204":
+                    store.writes.append("PUT /ioc-collections/<id>/indicators/<id> [204]")
+                    self._empty_204()
+                    return
+                if col["name"] == "tenzir-fault-revoked-put":
+                    store.writes.append("PUT /ioc-collections/<id>/indicators/<id> [revoked]")
+                    bad = {**ind, "description": data.get("description", ind["description"]), "revoked": True}
+                    self._json(200, bad)
+                    return
+                store.writes.append("PUT /ioc-collections/<id>/indicators/<id>")
+                for field in ("description", "valid_from", "valid_until"):
+                    if field in data:
+                        ind[field] = data[field]
+                ind["modified"] = TIMESTAMP
+                updated = dict(ind)
+            self._json(200, updated)
+
         # --- Helpers ---
         def _bearer_ok(self) -> bool:
             with store.lock:
                 store.requests[self.command] = store.requests.get(self.command, 0) + 1
             auth = self.headers.get("Authorization")
-            if auth == f"Bearer {API_KEY}":
+            if auth in (f"Bearer {API_KEY}", f"Bearer {SENTINEL_API_KEY}"):
+                if auth == f"Bearer {SENTINEL_API_KEY}" and not self._is_echo_400_request():
+                    self._json(401, {"message": f"Invalid API key: {auth}"})
+                    return False
                 return True
-            # Deliberately echo the received Authorization header in 401 body
-            # to verify secret redaction in tests.
             self._json(401, {"message": f"Invalid API key: {auth}"})
+            return False
+
+        def _is_echo_400_request(self) -> bool:
+            parsed = urlsplit(self.path)
+            if "tenzir-fault-echo-400" in parsed.query:
+                return True
+            with store.lock:
+                for col in store.collections.values():
+                    if col["name"] == "tenzir-fault-echo-400" and col["id"] in parsed.path:
+                        return True
             return False
 
         def _read_raw_body(self) -> bytes:

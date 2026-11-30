@@ -13,7 +13,8 @@ Sekoia uses two distinct credentials:
   (`sekoia::send`). Create an intake under **Intakes** in Sekoia Defend and
   store its key in a managed secret such as `SEKOIA_INTAKE_KEY`.
 - **Workspace API key** for the REST API (`sekoia::alerts::fetch`,
-  `sekoia::cases::fetch`, `sekoia::cti::fetch`, and `sekoia::cti::lookup`).
+  `sekoia::cases::fetch`, `sekoia::cti::fetch`, `sekoia::cti::lookup`, and
+  `sekoia::ioc::sync`).
   Create an API key under **Settings > Workspace > API Keys** with only the
   permissions each pipeline needs and store it in a managed secret such as
   `SEKOIA_API_KEY`.
@@ -177,3 +178,35 @@ checks network source/destination IPs and DNS query hostnames), and optionally
 call `sekoia::cti::lookup` inside `each` with `summarize` to attach available
 related context (up to Sekoia's 100-object bundle limit) without dropping local
 hits that have no remote bundle.
+
+## Push external IOCs into Sekoia (additive sync)
+
+`sekoia::ioc::sync` synchronizes a finite snapshot of active indicators of one
+type (`ip`, `domain`, `url`, `email`, `md5`, `sha1`, `sha256`, `sha512`, or
+`mac`) into a Sekoia IOC Collection in **additive-only** mode: it creates
+missing indicators in batches of up to 100 and updates changed metadata, and
+**never** issues `DELETE`. Revocation, expiry-driven retirement, and pruning
+are planned for a later version once validated against a live Sekoia tenant.
+
+Custom IOC collections require a supported Sekoia Defend plan and must be
+linked to an enabled custom CTI rule to check new events and hunt over eligible
+retained history. Always monitor per-row `action == "failed"` (not just process
+exit status), re-list before manually retrying an ambiguous `POST`, and keep
+in mind that `unchanged` means managed metadata matched—an indicator with a
+future `valid_from` remains scheduled until that time. Supply only desired
+active or scheduled inputs; omitting an indicator or upstream revocation does
+not remove it in v0.3.0. Start with `dry_run=true` to preview planned actions:
+
+```tql
+every 6h {
+  abusech::threatfox::fetch auth_key=secret("ABUSECH_AUTH_KEY"), days=1
+  where ioc_type == "domain"
+  sekoia::ioc::sync api_key=secret("SEKOIA_API_KEY"),
+    collection="tenzir-threatfox-domains",
+    community_uuid="00000000-0000-0000-0000-000000000001",
+    type="domain",
+    value=ioc,
+    description=malware_printable?,
+    dry_run=true
+}
+```

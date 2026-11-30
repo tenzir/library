@@ -1,0 +1,120 @@
+---
+description: |
+  Internal helper for `sekoia::ioc::sync` that walks an offset-paginated Sekoia
+  Intelligence endpoint, enforces a single valid JSON envelope per request,
+  validates `total`, per-page counts, and `has_more` consistency on every page
+  (including page 0), verifies valid distinct UUIDs matching `$id_regex`, and
+  emits one event `{items: [...]}`.
+args:
+  named:
+    - name: url
+      type: string
+      description: Base endpoint URL with query parameters excluding `offset`.
+    - name: api_key
+      type: secret
+      description: Sekoia workspace API key.
+    - name: id_regex
+      type: string
+      description: Regex that every item's string `id` must match.
+    - name: label
+      type: string
+      description: Human-readable target label for error messages.
+    - name: expect_empty
+      type: bool
+      default: false
+      description: Require `total == 0` (for a newly created collection).
+---
+
+let $headers = {Authorization: f"Bearer {$api_key}"}
+
+strict {
+  from_http f"{$url}&offset=0", headers=$headers {
+    read_json raw=true
+    summarize _envelopes=collect(this)
+    assert _envelopes.length() == 1,
+      message=f"{$label} page 0 returned {_envelopes.length()} response envelope(s), expected 1"
+    this = _envelopes.first()
+    assert "items" in this.keys() and type_kind(items) == "list",
+      message=f"{$label} response is missing an `items` list"
+    assert "total" in this.keys() and type_kind(total) in ["int", "uint"] and total >= 0,
+      message=f"{$label} response is missing a non-negative integer `total`"
+    assert has_more? == null or type_kind(has_more?) == "bool",
+      message=f"{$label} response has a non-boolean `has_more`"
+    assert not $expect_empty or total == 0,
+      message=f"{$label} unexpectedly already contains {total} item(s)"
+    assert items.length() <= total,
+      message=f"{$label} returned {items.length()} items exceeding total {total}"
+    assert total == 0 or items.length() > 0,
+      message=f"{$label} returned an empty page while total is {total}"
+    assert has_more? != true or items.length() < total,
+      message=f"{$label} listing is contradictory: has_more=true with {items.length()} of {total} items on page 0"
+    assert has_more? != false or items.length() == total,
+      message=f"{$label} listing is contradictory: has_more=false with only {items.length()} of {total} items on page 0"
+  }
+}
+
+_step = items.length()
+_expected_total = total
+_extra = floor((_expected_total - 1) / _step) if _step > 0 and _expected_total > _step else 0
+_pages = [
+  {_is_first: true, items: items},
+  ...("x,".repeat(_extra).trim_end(",").split(",").map(x => {_is_first: false, items: null})
+    if _extra > 0 else []),
+]
+unroll _pages
+this = {..._pages, _step: _step, _extra: _extra, _expected_total: _expected_total}
+enumerate _p
+_offset = _p * _step
+_is_last = _p == _extra
+_expected_count = (_expected_total - _offset) if _is_last else _step
+
+each parallel=1 {
+  from $this
+  if _is_first {
+    this = {_expected_total: _expected_total, items: items}
+  } else {
+    each {
+      strict {
+        from_http f"{$url}&offset={$this._offset}", headers=$headers {
+          read_json raw=true
+          summarize _envelopes=collect(this)
+          assert _envelopes.length() == 1,
+            message=f"{$label} at offset {$this._offset} returned {_envelopes.length()} response envelope(s), expected 1"
+          this = _envelopes.first()
+          assert "items" in this.keys() and type_kind(items) == "list",
+            message=f"{$label} response is missing an `items` list"
+          assert "total" in this.keys() and type_kind(total) in ["int", "uint"] and total == $this._expected_total,
+            message=f"{$label} total changed or was missing at offset {$this._offset}"
+          assert has_more? == null or type_kind(has_more?) == "bool",
+            message=f"{$label} response has a non-boolean `has_more`"
+          assert items.length() == $this._expected_count,
+            message=f"{$label} returned {items.length()} items at offset {$this._offset}, expected {$this._expected_count}"
+          assert $this._is_last or has_more? != false,
+            message=f"{$label} reported has_more=false before reaching total {$this._expected_total} at offset {$this._offset}"
+          assert not $this._is_last or has_more? != true,
+            message=f"{$label} still reports has_more=true after the final offset page"
+        }
+      }
+      this = {_expected_total: total, items: items}
+    }
+  }
+}
+
+summarize expected=max(_expected_total), pages=collect(items)
+unroll pages
+unroll pages
+this = {row: pages, expected: expected}
+summarize expected=max(expected),
+  total_items=count(),
+  valid_id_items=count(row.id? if type_kind(row.id?) == "string" and row.id.match_regex($id_regex) else null),
+  distinct_ids=count_distinct(row.id? if type_kind(row.id?) == "string" and row.id.match_regex($id_regex) else null),
+  items=collect(row)
+strict {
+  assert expected == null or total_items == expected,
+    message=f"{$label} returned {total_items} of {expected} items, so the run stops before any write"
+  assert valid_id_items == total_items,
+    message=f"{$label} contained missing or malformed UUIDs ({valid_id_items} valid of {total_items}), so the run stops before any write"
+  assert distinct_ids == total_items,
+    message=f"{$label} returned {distinct_ids} distinct IDs across {total_items} items (overlapping pages), so the run stops before any write"
+}
+this = {items: items else []}
