@@ -5,9 +5,10 @@ description: |
   in `every` to poll continuously.
 
   The operator sorts alerts ascending by `date_field`, validates every response
-  envelope strictly, advances offsets by the confirmed page size returned on
-  page zero (handling server-side limit caps), and streams pages in order
-  without buffering the entire export.
+  envelope strictly (`items`, integer `total`, and `has_more` consistency on
+  every page including the first), steps offsets by the page size confirmed on
+  page zero, and fails loudly if a later page returns fewer or more items than
+  expected, changes `total`, or reports contradictory `has_more` metadata.
 
   Pagination, ordering, and envelope parameters (`limit`, `offset`, `sort`,
   `direction`, `with_count`, `stix`, `cases`, and `date[...]` when `since`
@@ -115,8 +116,8 @@ _query = (_params.keys()
   .map(k => f"{k.encode_url()}={string(_params[k]).encode_url()}")
   .join("&"))
 
-// Fetch page 0, validate its envelope strictly, and plan remaining offsets
-// from the confirmed page size so server-side limit caps never skip alerts.
+// Fetch page 0 and validate its envelope and continuation metadata strictly,
+// including contradictory has_more on a single-page response.
 each {
   strict {
     from_http f"{$base}/v1/sic/alerts?{$this._query}&offset=0",
@@ -124,35 +125,42 @@ each {
       read_json raw=true
       assert type_kind(items?) == "list",
         message="Sekoia alerts response is missing an `items` list"
-      assert type_kind(total?) in ["int", "uint"],
-        message="Sekoia alerts response is missing an integer `total`"
+      assert type_kind(total?) in ["int", "uint"] and total >= 0,
+        message="Sekoia alerts response is missing a non-negative integer `total`"
       assert has_more? == null or type_kind(has_more?) == "bool",
         message="Sekoia alerts response has a non-boolean `has_more`"
-      assert (has_more? != true and total == 0) or items.length() > 0,
-        message="Sekoia alerts returned an empty page while advertising more results"
+      assert items.length() <= total,
+        message=f"Sekoia alerts returned {items.length()} items exceeding total {total}"
+      assert total == 0 or items.length() > 0,
+        message=f"Sekoia alerts returned an empty page while total is {total}"
+      assert has_more? != true or items.length() < total,
+        message=f"Sekoia alerts response is contradictory: has_more=true with {items.length()} of {total} items on page 0"
+      assert has_more? != false or items.length() == total,
+        message=f"Sekoia alerts response is contradictory: has_more=false with only {items.length()} of {total} items on page 0"
     }
   }
   _step = items.length()
-  _extra = floor((total - 1) / _step) if _step > 0 and total > _step else 0
+  _expected_total = total
+  _extra = floor((_expected_total - 1) / _step) if _step > 0 and _expected_total > _step else 0
   _pages = [
-    {_is_first: true, _is_last: _extra == 0, _offset: 0, _query: $this._query, items: items},
+    {_is_first: true, _query: $this._query, items: items},
     ...("x,".repeat(_extra).trim_end(",").split(",").map(x => {
       _is_first: false,
-      _is_last: false,
-      _offset: 0,
       _query: $this._query,
       items: null,
     }) if _extra > 0 else []),
   ]
   unroll _pages
-  this = {..._pages, _step: _step, _extra: _extra}
+  this = {..._pages, _step: _step, _extra: _extra, _expected_total: _expected_total}
   enumerate _p
   _offset = _p * _step
   _is_last = _p == _extra
+  _expected_count = (_expected_total - _offset) if _is_last else _step
 }
 
-// Stream each page sequentially so page 0 emits immediately and subsequent
-// pages flow without buffering the entire export.
+// Stream each page sequentially. Every subsequent page must match the
+// expected total, expected item count (catching mid-stream short pages that
+// would otherwise skip records), and has_more consistency.
 each parallel=1 {
   from $this
   if _is_first {
@@ -166,12 +174,18 @@ each parallel=1 {
           read_json raw=true
           assert type_kind(items?) == "list",
             message="Sekoia alerts response is missing an `items` list"
+          assert type_kind(total?) in ["int", "uint"] and total >= 0,
+            message="Sekoia alerts response is missing a non-negative integer `total`"
+          assert total == $this._expected_total,
+            message=f"Sekoia alerts total changed from {$this._expected_total} to {total} at offset {$this._offset}"
           assert has_more? == null or type_kind(has_more?) == "bool",
             message="Sekoia alerts response has a non-boolean `has_more`"
-          assert has_more? != true or items.length() > 0,
-            message="Sekoia alerts returned an empty page while has_more=true"
+          assert items.length() == $this._expected_count,
+            message=f"Sekoia alerts returned {items.length()} items at offset {$this._offset}, expected {$this._expected_count}; cannot advance offset without risking skipped records"
+          assert $this._is_last or has_more? != false,
+            message=f"Sekoia alerts reported has_more=false before reaching total {$this._expected_total} at offset {$this._offset}"
           assert not $this._is_last or has_more? != true,
-            message="Sekoia alerts still reports has_more=true after the final offset page"
+            message="Sekoia alerts still reports has_more=true after the expected final offset page"
         }
       }
       unroll items

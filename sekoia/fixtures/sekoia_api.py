@@ -175,11 +175,34 @@ def _handler(store: Store):
         # --- Alerts ---
         def _list_alerts(self, query: dict[str, list[str]]) -> None:
             fault = query.get("match[fault]", [None])[0]
+            offset_q = int(query.get("offset", ["0"])[0])
             if fault == "malformed":
                 self._json(200, {"unexpected": True})
                 return
             if fault == "missing_total":
                 self._json(200, {"items": [alerts_data[0]], "has_more": True})
+                return
+            if fault == "contradictory_has_more":
+                self._json(200, {"items": [alerts_data[0]], "total": 1, "has_more": True})
+                return
+            if fault == "short_middle_page":
+                # 6-record dataset: offset 0 -> 2 items, offset 2 -> 1 item (short!), offset 4 -> 2 items.
+                six = [
+                    {**alerts_data[i % len(alerts_data)], "short_id": f"AL900{i + 1}"}
+                    for i in range(6)
+                ]
+                if offset_q == 0:
+                    self._json(200, {"items": six[0:2], "total": 6, "has_more": True})
+                elif offset_q == 2:
+                    self._json(200, {"items": six[2:3], "total": 6, "has_more": True})
+                else:
+                    self._json(200, {"items": six[offset_q : offset_q + 2], "total": 6, "has_more": False})
+                return
+            if fault == "changed_total":
+                if offset_q == 0:
+                    self._json(200, {"items": alerts_data[0:1], "total": 3, "has_more": True})
+                else:
+                    self._json(200, {"items": alerts_data[1:2], "total": 4, "has_more": True})
                 return
 
             items = [json.loads(json.dumps(a)) for a in alerts_data]
@@ -235,11 +258,30 @@ def _handler(store: Store):
         # --- Cases ---
         def _list_cases(self, query: dict[str, list[str]]) -> None:
             fault = query.get("match[fault]", [None])[0]
+            offset_q = int(query.get("offset", ["0"])[0])
             if fault == "malformed":
                 self._json(200, {"unexpected": True})
                 return
             if fault == "missing_total":
                 self._json(200, {"items": [cases_data[0]]})
+                return
+            if fault == "later_missing_total":
+                if offset_q == 0:
+                    self._json(200, {"items": cases_data[0:1], "total": 3})
+                else:
+                    self._json(200, {"items": cases_data[1:2]})
+                return
+            if fault == "short_middle_page":
+                six = [
+                    {**cases_data[i % len(cases_data)], "short_id": f"CA900{i + 1}"}
+                    for i in range(6)
+                ]
+                if offset_q == 0:
+                    self._json(200, {"items": six[0:2], "total": 6})
+                elif offset_q == 2:
+                    self._json(200, {"items": six[2:3], "total": 6})
+                else:
+                    self._json(200, {"items": six[offset_q : offset_q + 2], "total": 6})
                 return
 
             items = [json.loads(json.dumps(c)) for c in cases_data]
@@ -289,6 +331,15 @@ def _handler(store: Store):
                 return
             if feed_id == "fault-malformed":
                 self._json(200, {"unexpected": "no-items-key"})
+                return
+            if feed_id == "fault-missing-cursor-key":
+                self._json(200, {"items": [cti_objects[0]]})
+                return
+            if feed_id == "fault-null-cursor":
+                self._json(200, {"items": [cti_objects[0]], "next_cursor": None})
+                return
+            if feed_id == "fault-nonstring-cursor":
+                self._json(200, {"items": [cti_objects[0]], "next_cursor": 12345})
                 return
             if feed_id == "fault-repeated-cursor":
                 with store.lock:

@@ -94,7 +94,8 @@ every 5m {
 ```
 
 Note that Sekoia's `GET /v1/sic/cases` endpoint returns at most the **first
-50** asset UUIDs per listed case when `with_assets=true`.
+50** asset UUIDs per listed case when `with_assets=true`; query
+`GET /v1/sic/cases/{case_uuid}/assets` for the complete asset list.
 
 ## Consume Sekoia Intelligence feeds and context
 

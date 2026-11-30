@@ -5,9 +5,10 @@ description: |
   `sekoia.case`. Wrap the operator in `every` to poll continuously.
 
   The operator sorts cases ascending by `date_field`, validates every response
-  envelope strictly, advances offsets by the confirmed page size returned on
-  page zero (handling server-side limit caps), and streams pages in order
-  without buffering the entire export.
+  envelope strictly (`items` and integer `total` on every page), steps offsets
+  by the page size confirmed on page zero, and fails loudly if a later page
+  returns fewer or more items than expected, omits `total`, or changes `total`
+  mid-export.
 
   Pagination, ordering, and envelope parameters (`limit`, `offset`, `sort`,
   `direction`, `with_assets`, and `date[...]` when `since` is set) are
@@ -54,8 +55,8 @@ args:
       default: false
       description: |
         Include linked asset UUIDs on each listed case. Sekoia's list-cases
-        API returns at most the first 50 asset UUIDs per case; fetch an
-        individual case if you need more than 50.
+        API returns at most the first 50 asset UUIDs per case; query
+        `GET /v1/sic/cases/{case_uuid}/assets` for the complete asset list.
     - name: params
       default: {}
       description: |
@@ -120,27 +121,31 @@ each {
       read_json raw=true
       assert type_kind(items?) == "list",
         message="Sekoia cases response is missing an `items` list"
-      assert type_kind(total?) in ["int", "uint"],
-        message="Sekoia cases response is missing an integer `total`"
+      assert type_kind(total?) in ["int", "uint"] and total >= 0,
+        message="Sekoia cases response is missing a non-negative integer `total`"
+      assert items.length() <= total,
+        message=f"Sekoia cases returned {items.length()} items exceeding total {total}"
       assert total == 0 or items.length() > 0,
-        message="Sekoia cases returned an empty page while total > 0"
+        message=f"Sekoia cases returned an empty page while total is {total}"
     }
   }
   _step = items.length()
-  _extra = floor((total - 1) / _step) if _step > 0 and total > _step else 0
+  _expected_total = total
+  _extra = floor((_expected_total - 1) / _step) if _step > 0 and _expected_total > _step else 0
   _pages = [
-    {_is_first: true, _offset: 0, _query: $this._query, items: items},
+    {_is_first: true, _query: $this._query, items: items},
     ...("x,".repeat(_extra).trim_end(",").split(",").map(x => {
       _is_first: false,
-      _offset: 0,
       _query: $this._query,
       items: null,
     }) if _extra > 0 else []),
   ]
   unroll _pages
-  this = {..._pages, _step: _step}
+  this = {..._pages, _step: _step, _extra: _extra, _expected_total: _expected_total}
   enumerate _p
   _offset = _p * _step
+  _is_last = _p == _extra
+  _expected_count = (_expected_total - _offset) if _is_last else _step
 }
 
 each parallel=1 {
@@ -156,8 +161,12 @@ each parallel=1 {
           read_json raw=true
           assert type_kind(items?) == "list",
             message="Sekoia cases response is missing an `items` list"
-          assert items.length() > 0,
-            message="Sekoia cases returned an unexpected empty offset page"
+          assert type_kind(total?) in ["int", "uint"] and total >= 0,
+            message="Sekoia cases response is missing a non-negative integer `total`"
+          assert total == $this._expected_total,
+            message=f"Sekoia cases total changed from {$this._expected_total} to {total} at offset {$this._offset}"
+          assert items.length() == $this._expected_count,
+            message=f"Sekoia cases returned {items.length()} items at offset {$this._offset}, expected {$this._expected_count}; cannot advance offset without risking skipped records"
         }
       }
       unroll items
