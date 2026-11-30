@@ -1,19 +1,23 @@
 ---
 description: |
-  Maps a Sekoia Defend case to OCSF 1.9.0 Incident Finding (2005).
+  Maps a Sekoia Defend case to OCSF 1.9.0.
 
-  Conforms strictly to OCSF 1.9.0 (`ocsf_cast`):
+  Conforms strictly to OCSF 1.9.0 (`ocsf_cast`) without fabricating ownership:
 
-  - Case modification time is stored in `finding_info_list[0].modified_time`
-    (Incident Finding has no top-level `modified_time`).
-  - Unassigned cases set `assignee_group: {name: "Unassigned"}` to satisfy
-    OCSF 1.9's `at_least_one: [assignee, assignee_group]` constraint without
-    inventing a person.
-  - Uses canonical OCSF enum sibling labels for mapped `status_id`,
-    `priority_id`, and `verdict_id`, and preserves original Sekoia labels and
-    unmapped subfields under `unmapped`.
-  - Asset UUIDs are emitted as `observables` with `type_id: 10`
-    (`Resource UID`) without a synthetic field-path pointer.
+  - **Assigned cases** (a subscriber with `type == "assignee"` and non-null
+    `avatar_uuid`) map to **OCSF Incident Finding (`2005`,
+    `ocsf.incident_finding`)** with `assignee: {uid: <avatar_uuid>}`,
+    modification time in `finding_info_list[0].modified_time`, canonical enum
+    sibling labels, and asset UUIDs as `observables` (`type_id: 10`).
+  - **Cases without a source assignee** cannot satisfy OCSF 1.9 Incident
+    Finding's `at_least_one: [assignee, assignee_group]` constraint without
+    inventing a user or group. They fall back explicitly to **OCSF Base Event
+    (`0`, `ocsf.base_event`)** carrying native case identity
+    (`metadata.original_event_uid`, `metadata.log_name: "v1/sic/cases"`,
+    `metadata.tenant_uid`, `metadata.labels`), timestamps, `severity_id`,
+    `message`, `observables`, all native case fields in `unmapped`, and a
+    `status_detail` distinguishing known-unassigned (`subscribers` list has no
+    assignee) from missing/unknown assignment (`subscribers` omitted or null).
 args:
   positional:
     - name: source
@@ -21,10 +25,8 @@ args:
       description: The Sekoia case record to read and consume.
     - name: ocsf
       type: field
-      description: The field that receives the OCSF Incident Finding event.
+      description: The field that receives the OCSF event.
 ---
-
-@name = "ocsf.incident_finding"
 
 $source._created = time($source.created_at?)
 $source._updated = time($source.updated_at?)
@@ -93,73 +95,118 @@ $source._verdict_canonical = ({
   "10": "Duplicate",
 }[string($source._verdict_id)]? else $source._verdict_raw) if $source._verdict_id != null else null
 
-$source._assignee_uid = $source.subscribers?.where(s => s.type? == "assignee").first().avatar_uuid?
-// OCSF 1.9 Incident Finding requires at least one of `assignee` or
-// `assignee_group`. Unassigned cases use `assignee_group: {name: "Unassigned"}`
-// rather than inventing a user identity.
+$source._has_subscribers_list = type_kind($source.subscribers?) == "list"
+$source._assignee_uid = $source.subscribers?.where(s => s.type? == "assignee" and s.avatar_uuid? not in [null, ""]).first().avatar_uuid?
 $source._observables = $source.assets_uuid?.map(a => {
   type: "Resource UID",
   type_id: 10,
   value: a,
 })
 
-$ocsf = {
-  activity_id: $source._activity_id,
-  assignee: {uid: $source._assignee_uid} if $source._assignee_uid != null,
-  assignee_group: {name: "Unassigned"} if $source._assignee_uid == null,
-  category_uid: 2,
-  class_uid: 2005,
-  desc: $source.description?,
-  end_time: $source._last_seen,
-  finding_info_list: [
-    {
-      created_time: $source._created,
-      desc: $source.description?,
-      first_seen_time: $source._first_seen,
-      last_seen_time: $source._last_seen,
-      modified_time: $source._updated,
-      title: $source.title?,
-      uid: $source.uuid?,
-      uid_alt: move $source.short_id?,
+if $source._assignee_uid != null {
+  @name = "ocsf.incident_finding"
+  $ocsf = {
+    activity_id: $source._activity_id,
+    assignee: {uid: $source._assignee_uid},
+    category_uid: 2,
+    class_uid: 2005,
+    desc: $source.description?,
+    end_time: $source._last_seen,
+    finding_info_list: [
+      {
+        created_time: $source._created,
+        desc: $source.description?,
+        first_seen_time: $source._first_seen,
+        last_seen_time: $source._last_seen,
+        modified_time: $source._updated,
+        title: $source.title?,
+        uid: $source.uuid?,
+        uid_alt: move $source.short_id?,
+      },
+    ],
+    message: $source.title?,
+    metadata: {
+      labels: move $source.tags? if ($source.tags?.length() else 0) > 0,
+      log_name: "v1/sic/cases",
+      original_event_uid: $source.uuid?,
+      product: {
+        name: "Sekoia Defend",
+        vendor_name: "Sekoia",
+      },
+      profiles: ["incident"],
+      tenant_uid: move $source.community_uuid?,
+      version: "1.9.0",
     },
-  ],
-  message: $source.title?,
-  metadata: {
-    labels: move $source.tags? if ($source.tags?.length() else 0) > 0,
-    log_name: "v1/sic/cases",
-    original_event_uid: $source.uuid?,
-    product: {
-      name: "Sekoia Defend",
-      vendor_name: "Sekoia",
+    observables: $source._observables if ($source._observables?.length() else 0) > 0,
+    priority: $source._priority_canonical,
+    priority_id: $source._priority_id,
+    severity_id: $source._severity_id,
+    start_time: $source._first_seen,
+    status: $source._status_canonical,
+    status_id: $source._status_id,
+    time: $source._created else now(),
+    type_uid: 200500 + $source._activity_id,
+    verdict: $source._verdict_canonical,
+    verdict_id: $source._verdict_id,
+  }
+
+  drop $source._created, $source._updated, $source._first_seen, $source._last_seen,
+    $source._status_raw, $source._status_stage, $source._status_id,
+    $source._status_canonical, $source._activity_id, $source._priority_raw,
+    $source._priority_key, $source._priority_id, $source._priority_canonical,
+    $source._severity_id, $source._verdict_raw, $source._verdict_key,
+    $source._verdict_id, $source._verdict_canonical, $source._has_subscribers_list,
+    $source._assignee_uid, $source._observables,
+    $source.uuid?, $source.title?, $source.description?, $source.created_at?,
+    $source.updated_at?, $source.first_seen_at?, $source.last_seen_at?,
+    $source.assets_uuid?, $source.tags?
+
+  $ocsf.unmapped = move $source
+} else {
+  // Never fabricate an assignee or assignee_group when the source case carries
+  // no assignee. Preserve the case honestly as an OCSF Base Event (0) with
+  // native identity, full `unmapped` payload, and an explicit mapping reason.
+  @name = "ocsf.base_event"
+  $source._fallback_reason = (
+    "Sekoia case has no assignee; OCSF 1.9 Incident Finding (2005) requires assignee or assignee_group"
+    if $source._has_subscribers_list
+    else "Sekoia case assignment is missing or unknown; OCSF 1.9 Incident Finding (2005) requires assignee or assignee_group"
+  )
+  $ocsf = {
+    activity_id: 0,
+    category_uid: 0,
+    class_uid: 0,
+    end_time: $source._last_seen,
+    message: $source.title?,
+    metadata: {
+      labels: move $source.tags? if ($source.tags?.length() else 0) > 0,
+      log_name: "v1/sic/cases",
+      original_event_uid: $source.uuid?,
+      product: {
+        name: "Sekoia Defend",
+        vendor_name: "Sekoia",
+      },
+      tenant_uid: move $source.community_uuid?,
+      version: "1.9.0",
     },
-    profiles: ["incident"],
-    tenant_uid: move $source.community_uuid?,
-    version: "1.9.0",
-  },
-  observables: $source._observables if ($source._observables?.length() else 0) > 0,
-  priority: $source._priority_canonical,
-  priority_id: $source._priority_id,
-  severity_id: $source._severity_id,
-  start_time: $source._first_seen,
-  status: $source._status_canonical,
-  status_id: $source._status_id,
-  time: $source._created else now(),
-  type_uid: 200500 + $source._activity_id,
-  verdict: $source._verdict_canonical,
-  verdict_id: $source._verdict_id,
+    observables: $source._observables if ($source._observables?.length() else 0) > 0,
+    severity_id: $source._severity_id,
+    start_time: $source._first_seen,
+    status: "Other",
+    status_detail: $source._fallback_reason,
+    status_id: 99,
+    time: $source._created else now(),
+    type_uid: 0,
+  }
+
+  drop $source._created, $source._updated, $source._first_seen, $source._last_seen,
+    $source._status_raw, $source._status_stage, $source._status_id,
+    $source._status_canonical, $source._activity_id, $source._priority_raw,
+    $source._priority_key, $source._priority_id, $source._priority_canonical,
+    $source._severity_id, $source._verdict_raw, $source._verdict_key,
+    $source._verdict_id, $source._verdict_canonical, $source._has_subscribers_list,
+    $source._assignee_uid, $source._observables, $source._fallback_reason,
+    $source.assets_uuid?, $source.tags?
+
+  $ocsf.unmapped = move $source
 }
-
-// Retain original Sekoia custom_status/custom_priority/verdict metadata and
-// non-assignee subscribers in `unmapped`.
-drop $source._created, $source._updated, $source._first_seen, $source._last_seen,
-  $source._status_raw, $source._status_stage, $source._status_id,
-  $source._status_canonical, $source._activity_id, $source._priority_raw,
-  $source._priority_key, $source._priority_id, $source._priority_canonical,
-  $source._severity_id, $source._verdict_raw, $source._verdict_key,
-  $source._verdict_id, $source._verdict_canonical, $source._assignee_uid,
-  $source._observables,
-  $source.uuid?, $source.title?, $source.description?, $source.created_at?,
-  $source.updated_at?, $source.first_seen_at?, $source.last_seen_at?,
-  $source.assets_uuid?, $source.tags?
-
-$ocsf.unmapped = move $source
