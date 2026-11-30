@@ -1,0 +1,52 @@
+---
+description: |
+  Maps a Sekoia alert, case, or Intelligence Center STIX 2.1 Indicator to
+  OCSF 1.9.0:
+
+  - Sekoia Defend alerts (`sekoia.alert`) map to OCSF Detection Finding
+    (`2004`, `ocsf.detection_finding`).
+  - Sekoia Defend cases (`sekoia.case`) map to OCSF Incident Finding
+    (`2005`, `ocsf.incident_finding`), using
+    `assignee_group: {name: "Unassigned"}` when a case has no assignee.
+  - Sekoia Intelligence STIX 2.1 Indicators (`type == "indicator"`) map to
+    OCSF OSINT Inventory Info (`5021`, `ocsf.osint_inventory_info`) via the
+    `stix` package, ready for `tenzir::osint::update_context`.
+  - Unrecognized records fall back to OCSF Base Event (`0`) with all source
+    fields preserved under `unmapped`.
+
+  Use `sekoia::ocsf::normalize` when replacing the whole event in place.
+args:
+  positional:
+    - name: input
+      type: field
+      description: The Sekoia alert, case, or STIX 2.1 Indicator to map.
+    - name: ocsf
+      type: field
+      description: The field that receives the OCSF event.
+---
+
+if @name == "sekoia.alert" or ($input.short_id?.starts_with("AL") else false) or ($input.urgency? != null and $input.rule? != null) {
+  sekoia::ocsf::events::alert $input, $ocsf
+} else if @name == "sekoia.case" or ($input.short_id?.starts_with("CA") else false) or ($input.priority? != null and $input.status_uuid? != null) {
+  sekoia::ocsf::events::case $input, $ocsf
+} else if $input.type? == "indicator" and $input.pattern? != null {
+  sekoia::ocsf::events::indicator $input, $ocsf
+} else {
+  @name = "ocsf.base_event"
+  $ocsf = {
+    activity_id: 0,
+    category_uid: 0,
+    class_uid: 0,
+    metadata: {
+      product: {
+        name: "Sekoia",
+        vendor_name: "Sekoia",
+      },
+      version: "1.9.0",
+    },
+    severity_id: 0,
+    time: now(),
+    type_uid: 0,
+    unmapped: move $input,
+  }
+}

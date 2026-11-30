@@ -1,0 +1,36 @@
+---
+name: Match edge events locally against Sekoia Intelligence and attach remote context
+description: |
+  Enriches OCSF network events locally against the `ocsf-osint` lookup table
+  (matching source/destination IPs and DNS query hostnames), then looks up
+  available related context in Sekoia Intelligence using each matched
+  observable's actual type while preserving every local hit even when no remote
+  context bundle is returned.
+---
+
+subscribe "ocsf-network"
+tenzir::osint::enrich
+where osint? != null
+each {
+  // Derive Sekoia's observable type from each matched OCSF OSINT `type_id`
+  // (1 = IP, 2 = Domain, 4 = Hash, 5 = URL, 9 = Email) and preserve the local
+  // hit even if Sekoia returns no remote bundle.
+  from {hits: $this.osint}
+  unroll hits
+  _lookup_type = {
+    "1": "ip",
+    "2": "domain",
+    "4": "hash",
+    "5": "url",
+    "9": "email",
+  }[string(hits.type_id?)]?
+  where _lookup_type != null and hits.value? != null
+  each {
+    sekoia::cti::lookup value=$this.hits.value,
+      type=$this._lookup_type,
+      api_key=secret("SEKOIA_API_KEY")
+  }
+  summarize sekoia_context=collect(this)
+  this = {...$this, sekoia_context: sekoia_context}
+}
+publish "sekoia-cti-hits"

@@ -1,0 +1,38 @@
+// Verifies the enrichment pattern: dispatches lookup type from each matched
+// OCSF OSINT type_id (both IP and domain) and preserves local hits even when
+// Sekoia Intelligence returns no remote context bundle.
+from {
+  event_id: "dns-hit",
+  osint: [{type_id: 2, value: "c2.bad.example"}],
+}, {
+  event_id: "ip-hit",
+  osint: [{type_id: 1, value: "198.51.100.77"}],
+}, {
+  event_id: "local-only-hit",
+  osint: [{type_id: 1, value: "192.0.2.99"}],
+}
+each {
+  from {hits: $this.osint}
+  unroll hits
+  _lookup_type = {
+    "1": "ip",
+    "2": "domain",
+    "4": "hash",
+    "5": "url",
+    "9": "email",
+  }[string(hits.type_id?)]?
+  where _lookup_type != null and hits.value? != null
+  each {
+    sekoia::cti::lookup value=$this.hits.value,
+      type=$this._lookup_type,
+      api_key=env("SEKOIA_API_KEY"),
+      url=env("SEKOIA_URL")
+  }
+  summarize sekoia_context=collect(this)
+  this = {
+    event_id: $this.event_id,
+    matched_value: $this.osint[0].value,
+    bundle_count: sekoia_context.length(),
+  }
+}
+sort event_id
