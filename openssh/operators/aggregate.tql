@@ -24,8 +24,9 @@ description: |
 
   An event leaves the operator when its window closes: 40 seconds after the
   end of the minute, or after 30 seconds without input. `VERBOSE` session
-  records join their login in a second window, which closes 2 minutes after
-  the end of the minute.
+  records join their login in a second window, which collects by arrival for
+  10 seconds. Records of a reused child process ID that lie more than 5
+  minutes apart stay separate events.
 
   All hosts in one pipeline share the event-time clock of the windows. When a
   host's clock or forwarder lags the others by more than 40 seconds, the
@@ -326,8 +327,10 @@ if $openssh._role == "standalone" {
   if $openssh.child_process_id != null or $openssh.template in ["session_closed", "session_started"] {
     $openssh._cpid = $openssh.child_process_id.string() else $openssh.syslog.process_id? else $openssh.syslog.timestamp.string()
     $openssh._chost = $openssh.syslog.hostname
-    // The preceding window can reorder records across its size and tolerance.
-    window size=1min, on=$openssh.syslog.timestamp, tolerance=2min, idle_timeout=30s {
+    // The first window emits a parent and its child within moments of each
+    // other, but concurrent windows interleave their output, so the join
+    // collects by arrival rather than by event time.
+    window size=10s {
       summarize \
         _items=collect({
           t: $openssh.start_time else $openssh.syslog.timestamp,
@@ -335,14 +338,23 @@ if $openssh._role == "standalone" {
           tmpl: $openssh.template,
           ev: $openssh,
         }),
-        _start2=min($openssh.start_time else $openssh.syslog.timestamp),
-        _end2=max($openssh.end_time else $openssh.syslog.timestamp),
-        _n2=sum($openssh.count else 1),
         _chost=$openssh._chost,
         _cpid=$openssh._cpid
     }
     batch timeout=1s
     _items = _items.sort(cmp=(l, r) => l.t < r.t)
+    // A fast replay can put a reused child process ID from hours apart into
+    // one collection. More than five minutes between items start a new join.
+    _ts = _items.map(r => r.t)
+    _starts = [_ts[0], ...zip(_ts.slice(begin=1), _ts.slice(end=-1)).where(p => p.left - p.right > 5min).map(p => p.left)]
+    _items = _items.map(r => {...r, seg: _starts.where(s => s <= r.t).last()})
+    _segs = _starts.distinct()
+    unroll _segs
+    _items = _items.where(r => r.seg == _segs)
+    _start2 = _items.map(r => r.ev.start_time? else r.t).min()
+    _end2 = _items.map(r => r.ev.end_time? else r.ev.syslog.timestamp).max()
+    _n2 = _items.map(r => r.ev.count? else 1).sum()
+    drop _ts, _starts, _segs
     _auth = _items.where(i => i.cat == "authentication").last()
     _sess = _items.where(i => i.tmpl in ["session_closed", "session_started"]).last()
     $openssh = [_auth, _items.first()].where(c => c != null).first().ev?
