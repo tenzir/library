@@ -4,20 +4,34 @@ description: |
 
   Conforms strictly to OCSF 1.9.0 (`ocsf_cast`) without fabricating ownership:
 
-  - **Assigned cases** (a subscriber with `type == "assignee"` and non-null
-    `avatar_uuid`) map to **OCSF Incident Finding (`2005`,
-    `ocsf.incident_finding`)** with `assignee: {uid: <avatar_uuid>}`,
-    modification time in `finding_info_list[0].modified_time`, canonical enum
-    sibling labels, and asset UUIDs as `observables` (`type_id: 10`).
-  - **Cases without a source assignee** cannot satisfy OCSF 1.9 Incident
+  - **Assigned cases with an identified owner** (a subscriber with
+    `type == "assignee"` and a non-empty `avatar_uuid`) map to **OCSF Incident
+    Finding (`2005`, `ocsf.incident_finding`)** with
+    `assignee: {uid: <avatar_uuid>}`, modification time in
+    `finding_info_list[0].modified_time`, canonical enum sibling labels, and
+    asset UUIDs as `observables` (`type_id: 10`).
+  - **Cases without an identified owner** cannot satisfy OCSF 1.9 Incident
     Finding's `at_least_one: [assignee, assignee_group]` constraint without
-    inventing a user or group. They fall back explicitly to **OCSF Base Event
-    (`0`, `ocsf.base_event`)** carrying native case identity
-    (`metadata.original_event_uid`, `metadata.log_name: "v1/sic/cases"`,
-    `metadata.tenant_uid`, `metadata.labels`), timestamps, `severity_id`,
-    `message`, `observables`, all native case fields in `unmapped`, and a
-    `status_detail` distinguishing known-unassigned (`subscribers` list has no
-    assignee) from missing/unknown assignment (`subscribers` omitted or null).
+    inventing a person or group. They fall back explicitly to **OCSF Base Event
+    (`0`, `ocsf.base_event`)** preserving:
+    - native case identity (`metadata.original_event_uid`,
+      `metadata.log_name: "v1/sic/cases"`, `metadata.tenant_uid`,
+      `metadata.labels`), timestamps, `severity_id`, `message`, and
+      `observables`,
+    - the native case lifecycle status honestly (`status_id: 99` paired with
+      the real source status label such as `"Open"` or `"Closed"`, or
+      `status_id: 0` / `"Unknown"` when absent—never the literal `"Other"` and
+      never putting the mapper's fallback decision in `status_detail`),
+    - remaining source fields preserved across the event and `unmapped` (with
+      tags, tenant, and assets mapped to `metadata` and `observables`),
+    - a structured fallback reason in `unmapped.ocsf_fallback` distinguishing
+      `assignee_identity_unavailable` (an `assignee` subscriber lacks
+      `avatar_uuid`), `no_listed_assignee` (subscriber list has no `assignee`
+      entry), and `assignment_unknown` (`subscribers` field missing or null).
+
+  Query all normalized cases across both classes by
+  `metadata.log_name == "v1/sic/cases"` and correlate by tenant plus
+  `metadata.original_event_uid`.
 args:
   positional:
     - name: source
@@ -96,7 +110,10 @@ $source._verdict_canonical = ({
 }[string($source._verdict_id)]? else $source._verdict_raw) if $source._verdict_id != null else null
 
 $source._has_subscribers_list = type_kind($source.subscribers?) == "list"
-$source._assignee_uid = $source.subscribers?.where(s => s.type? == "assignee" and s.avatar_uuid? not in [null, ""]).first().avatar_uuid?
+$source._has_assignee_role = ($source.subscribers?.where(s => s.type? == "assignee").length() else 0) > 0
+$source._assignee_uid = $source.subscribers?.where(s =>
+  s.type? == "assignee" and type_kind(s.avatar_uuid?) == "string" and s.avatar_uuid.trim() != ""
+).first().avatar_uuid?
 $source._observables = $source.assets_uuid?.map(a => {
   type: "Resource UID",
   type_id: 10,
@@ -156,22 +173,33 @@ if $source._assignee_uid != null {
     $source._priority_key, $source._priority_id, $source._priority_canonical,
     $source._severity_id, $source._verdict_raw, $source._verdict_key,
     $source._verdict_id, $source._verdict_canonical, $source._has_subscribers_list,
-    $source._assignee_uid, $source._observables,
+    $source._has_assignee_role, $source._assignee_uid, $source._observables,
     $source.uuid?, $source.title?, $source.description?, $source.created_at?,
     $source.updated_at?, $source.first_seen_at?, $source.last_seen_at?,
     $source.assets_uuid?, $source.tags?
 
   $ocsf.unmapped = move $source
 } else {
-  // Never fabricate an assignee or assignee_group when the source case carries
-  // no assignee. Preserve the case honestly as an OCSF Base Event (0) with
-  // native identity, full `unmapped` payload, and an explicit mapping reason.
+  // Never fabricate an assignee or assignee_group, and never overwrite native
+  // lifecycle status with the mapper's fallback decision. Preserve the real
+  // source status label with status_id=99 (or 0/Unknown when absent) and store
+  // the fallback reason under `unmapped.ocsf_fallback`.
   @name = "ocsf.base_event"
-  $source._fallback_reason = (
-    "Sekoia case has no assignee; OCSF 1.9 Incident Finding (2005) requires assignee or assignee_group"
-    if $source._has_subscribers_list
-    else "Sekoia case assignment is missing or unknown; OCSF 1.9 Incident Finding (2005) requires assignee or assignee_group"
-  )
+  $source._fallback = ({
+    target_class_uid: 2005,
+    code: "assignee_identity_unavailable",
+    reason: "Sekoia case has an assignee role without avatar_uuid; OCSF 1.9 Incident Finding (2005) requires an identifiable assignee or assignee_group",
+  } if $source._has_assignee_role else (
+    {
+      target_class_uid: 2005,
+      code: "no_listed_assignee",
+      reason: "Sekoia case subscriber list contains no assignee; OCSF 1.9 Incident Finding (2005) requires assignee or assignee_group",
+    } if $source._has_subscribers_list else {
+      target_class_uid: 2005,
+      code: "assignment_unknown",
+      reason: "Sekoia case subscribers field is missing or null; OCSF 1.9 Incident Finding (2005) requires assignee or assignee_group",
+    }
+  ))
   $ocsf = {
     activity_id: 0,
     category_uid: 0,
@@ -192,20 +220,20 @@ if $source._assignee_uid != null {
     observables: $source._observables if ($source._observables?.length() else 0) > 0,
     severity_id: $source._severity_id,
     start_time: $source._first_seen,
-    status: "Other",
-    status_detail: $source._fallback_reason,
-    status_id: 99,
+    status: $source._status_raw if $source._status_raw != null else "Unknown",
+    status_id: 99 if $source._status_raw != null else 0,
     time: $source._created else now(),
     type_uid: 0,
   }
 
+  $source.ocsf_fallback = move $source._fallback
   drop $source._created, $source._updated, $source._first_seen, $source._last_seen,
     $source._status_raw, $source._status_stage, $source._status_id,
     $source._status_canonical, $source._activity_id, $source._priority_raw,
     $source._priority_key, $source._priority_id, $source._priority_canonical,
     $source._severity_id, $source._verdict_raw, $source._verdict_key,
     $source._verdict_id, $source._verdict_canonical, $source._has_subscribers_list,
-    $source._assignee_uid, $source._observables, $source._fallback_reason,
+    $source._has_assignee_role, $source._assignee_uid, $source._observables,
     $source.assets_uuid?, $source.tags?
 
   $ocsf.unmapped = move $source

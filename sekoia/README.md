@@ -132,12 +132,15 @@ failure still fails the run, after earlier pages have already flowed).
 
 Note that Sekoia's `GET /v1/sic/cases` endpoint returns at most the **first
 50** asset UUIDs per listed case when `with_assets=true`; query
-`GET /v1/sic/cases/{case_uuid}/assets` for the complete asset list. For cases
-without a source assignee, `sekoia::ocsf::normalize` never fabricates an
-ownership group: it preserves the case as an OCSF Base Event (`0`) with native
-case identity, all source fields under `unmapped`, and an explicit
-`status_detail` explaining whether the case is known-unassigned or missing
-assignment metadata.
+`GET /v1/sic/cases/{case_uuid}/assets` for the complete asset list. For cases without an identified assignee, `sekoia::ocsf::normalize` never
+fabricates an ownership group: it preserves the case as an OCSF Base Event
+(`0`) with its real native lifecycle status (`status_id: 99` and the source
+status label, or `0` / `"Unknown"` when absent), native case identity,
+remaining fields across the event and `unmapped`, and a structured reason in
+`unmapped.ocsf_fallback` (`assignee_identity_unavailable`, `no_listed_assignee`,
+or `assignment_unknown`). Query all cases across both classes with
+`metadata.log_name == "v1/sic/cases"` and correlate by tenant plus
+`metadata.original_event_uid`.
 
 ## Match Sekoia Intelligence at the edge
 
