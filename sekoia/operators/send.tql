@@ -1,0 +1,178 @@
+---
+description: |
+  Sends events to a Sekoia Defend HTTP intake (`POST <url>/jsons`) with the
+  intake key in the `X-SEKOIAIO-INTAKE-KEY` header.
+
+  By default (`raw=this`), the operator serializes each incoming event as a
+  compact JSON string (with null fields omitted). Pass `raw=<field>` to send
+  raw log lines from a single field instead. Because `/jsons` encodes every
+  event as a JSON string in an array, multiline log messages stay intact.
+
+  When `raw` selects a field (rather than defaulting to `this`), a missing or
+  null value never falls back to serializing the surrounding record. Both
+  missing raw fields and events exceeding `max_event_bytes` (UTF-8 bytes,
+  default 250,000 per Sekoia's automation SDK) or `max_batch_bytes` (after
+  JSON string escaping, default 9,437,184 bytes) follow `on_invalid`: fail the
+  pipeline (`"error"`, default) or discard the offending event (`"drop"`).
+
+  On continuous streams, events flush every `batch_timeout`. On finite inputs,
+  all events flush before the operator finishes. Each flush window splits into
+  chunks bounded by both `batch_size` and `max_batch_bytes`, sent across up to
+  `parallel` concurrent requests. Each request buffers its body so transient
+  connection errors and HTTP `429`/`5xx` responses retry automatically (note
+  that retrying after an ambiguous transport failure can cause duplicate
+  delivery).
+
+  When shipping OCSF events to Sekoia's public `ocsf` intake
+  (`SEKOIA-IO/intake-formats/OCSF/ocsf`), run
+  `this = this.ocsf_derive() else this` beforehand so `activity_name` and
+  `class_name` are populated for Sekoia's ECS mappings. Sekoia's public OCSF
+  parser declares OCSF 1.3 support while Tenzir emits OCSF 1.9.0; verify the
+  indexed ECS fields and detection rules on your tenant.
+
+  Regional intake URLs:
+
+  - FRA1 (default): `https://intake.sekoia.io`
+  - FRA2: `https://intake.fra2.sekoia.io/api/v1/intake-http`
+  - MCO1: `https://intake.mco1.sekoia.io/api/v1/intake-http`
+  - UAE1: `https://intake.uae1.sekoia.io/api/v1/intake-http`
+  - USA1: `https://intake.usa1.sekoia.io/api/v1/intake-http`
+  - SGP1: `https://intake.sgp1.sekoia.io/api/v1/intake-http`
+args:
+  named:
+    - name: intake_key
+      type: secret
+      description: Intake key of the target Sekoia Defend intake.
+    - name: url
+      type: string
+      default: "https://intake.sekoia.io"
+      description: Base URL of the Sekoia HTTP intake for your region.
+    - name: raw
+      type: field
+      default: this
+      description: |
+        Field holding the log payload to send. Defaults to `this`, which
+        serializes each whole event as compact JSON. Pass a specific field
+        such as `raw=message?` to send raw log strings; missing or null values
+        follow `on_invalid` instead of falling back to the full record.
+    - name: on_invalid
+      type: string
+      default: "error"
+      description: |
+        How to handle missing/null `raw` fields or events exceeding
+        `max_event_bytes` or `max_batch_bytes`: `"error"` fails the pipeline
+        before sending, and `"drop"` discards those events.
+    - name: batch_size
+      type: int
+      default: 1000
+      description: Maximum number of events per HTTP request.
+    - name: batch_timeout
+      type: duration
+      default: 5s
+      description: Maximum time to buffer events before flushing a batch.
+    - name: max_event_bytes
+      type: int
+      default: 250000
+      description: Maximum UTF-8 byte length of a single serialized event.
+    - name: max_batch_bytes
+      type: int
+      default: 9437184
+      description: |
+        Maximum JSON-encoded request body byte size (before optional gzip
+        compression). Defaults to 9,437,184 bytes (90% of Sekoia's 10 MiB
+        intake limit, matching `sekoia-automation-sdk`).
+    - name: compress
+      type: bool
+      default: true
+      description: "Compress request bodies with gzip (`Content-Encoding: gzip`)."
+    - name: parallel
+      type: int
+      default: 4
+      description: Maximum number of concurrent HTTP requests per flush window.
+---
+
+let $endpoint = f"{$url.trim_end("/")}/jsons"
+
+strict {
+  assert $on_invalid in ["error", "drop"],
+    message=f"on_invalid must be error or drop, got `{$on_invalid}`"
+  assert $batch_size >= 1, message=f"batch_size must be positive, got {$batch_size}"
+  assert $parallel >= 1, message=f"parallel must be positive, got {$parallel}"
+  assert $max_event_bytes >= 1,
+    message=f"max_event_bytes must be positive, got {$max_event_bytes}"
+  assert $max_batch_bytes >= 4,
+    message=f"max_batch_bytes must be at least 4, got {$max_batch_bytes}"
+}
+
+every $batch_timeout {
+  // Distinguish default `raw=this` (always a record) from a selected field
+  // whose value is null/missing: a null value never falls back to `this`.
+  this = {
+    _kind: type_kind($raw),
+    _payload: ($raw if type_kind($raw) == "string"
+      else $raw.print_ndjson(strip_null_fields=true) if type_kind($raw) == "record"
+      else null if type_kind($raw) == "null"
+      else string($raw)),
+  }
+  _event_bytes = _payload.length_bytes() if _payload != null else 0
+  // Account for JSON string escaping (quotes, backslashes, newlines, UTF-8).
+  _json_item_bytes = _payload.print_ndjson().length_bytes() if _payload != null else 0
+  _err = ("raw field is null or missing" if _payload == null
+    else f"event size ({_event_bytes} bytes) exceeds max_event_bytes ({$max_event_bytes})"
+      if _event_bytes > $max_event_bytes
+    // Account for enclosing JSON array brackets `[]` and trailing newline from `write_lines`.
+    else f"JSON-encoded event size ({_json_item_bytes + 3} bytes) exceeds max_batch_bytes ({$max_batch_bytes})"
+      if _json_item_bytes + 3 > $max_batch_bytes
+    else null)
+
+  strict {
+    assert $on_invalid != "error" or _err == null, message=_err
+  }
+  where _err == null
+
+  // Compute the maximum JSON-encoded element size in this window so every
+  // chunk is guaranteed to stay within both `batch_size` and `max_batch_bytes`.
+  summarize _items=collect(_payload), _max_item_bytes=max(_json_item_bytes)
+  where _items.length() > 0
+  // `write_lines` appends one trailing newline byte after the JSON array.
+  _max_per_batch = floor(($max_batch_bytes - 2) / (_max_item_bytes + 1))
+  _effective_batch = $batch_size if _max_per_batch >= $batch_size else (1 if _max_per_batch < 1 else _max_per_batch)
+  unroll _items
+  enumerate _idx
+  _chunk = floor(_idx / _effective_batch)
+  summarize _chunk, _jsons=collect(_items)
+  where _jsons.length() > 0
+  _body = _jsons.print_ndjson()
+  strict {
+    assert _body.length_bytes() + 1 <= $max_batch_bytes,
+      message=f"encoded batch ({_body.length_bytes() + 1} bytes) exceeds max_batch_bytes ({$max_batch_bytes})"
+  }
+
+  if $compress {
+    each parallel=$parallel {
+      from {line: $this._body}
+      to_http $endpoint,
+        headers={
+          "X-SEKOIAIO-INTAKE-KEY": $intake_key,
+          "Content-Type": "application/json",
+          "Content-Encoding": "gzip",
+        },
+        buffer_all=true {
+        write_lines
+        compress_gzip
+      }
+    }
+  } else {
+    each parallel=$parallel {
+      from {line: $this._body}
+      to_http $endpoint,
+        headers={
+          "X-SEKOIAIO-INTAKE-KEY": $intake_key,
+          "Content-Type": "application/json",
+        },
+        buffer_all=true {
+        write_lines
+      }
+    }
+  }
+}
