@@ -1,5 +1,18 @@
 ---
-description: AppLocker Execution Event (EID 8002–8007) → OCSF Application Lifecycle (6002, Start)
+description: |
+  AppLocker Execution Event (EID 8002–8007) → OCSF Process Activity (1007,
+  Launch) for executables, Module Activity (1005, Load) for DLLs, Script
+  Activity (1009, Execute) for scripts, and Application Lifecycle (6002,
+  Start) for Windows Installer files and packaged apps.
+
+  The rule collection in `PolicyName` names the kind of file. An executable
+  starts a new process, the target process. A DLL loads into the target
+  process, and a script runs in its interpreter, the target process, so
+  neither starts a process. A Windows Installer file runs in msiexec, which
+  may install, repair, or remove it, so it stays an application start.
+
+  `FileHash` is the Authenticode hash of the file, not a hash of its bytes, so
+  it maps as an Other hash named `FileHash`. The rule stays in unmapped.
 args:
   positional:
     - name: windows
@@ -10,12 +23,6 @@ args:
       type: field
 ---
 
-@name = "ocsf.application_lifecycle"
-
-$ocsf.category_uid = 6
-$ocsf.class_uid = 6002
-$ocsf.activity_id = 3  // Start
-$ocsf.type_uid = 600203
 // The policy decision fills the security_control profile.
 $ocsf.metadata.profiles = ["host", "security_control"]
 
@@ -24,43 +31,100 @@ $windows.EventData = (
   else $windows.EventData?
 )
 drop $windows.UserData
-
-$ocsf.application = {
-  uid: move $windows.EventData.Fqbn?,
-  data: {
-    file_path: (
-      move $windows.EventData.FullFilePath?
-      else $windows.EventData.FullFilePathBuffer?
-    ),
-    normalized_file_path: (
-      move $windows.EventData.FilePath?
+// Some collectors name the variable-length fields with a Buffer suffix.
+_file = {
+  path: (
+    move $windows.EventData.FullFilePath?
+      else move $windows.EventData.FullFilePathBuffer?
+      else $windows.EventData.FilePath?
       else $windows.EventData.FilePathBuffer?
-    ),
-    policy_name: (
-      move $windows.EventData.PolicyName?
-      else $windows.EventData.PolicyNameBuffer?
-    ),
-    rule_uid: move $windows.EventData.RuleId?,
-    rule_name: (
-      move $windows.EventData.RuleName?
-      else $windows.EventData.RuleNameBuffer?
-    ),
-    rule_sddl: (
-      move $windows.EventData.RuleSddl?
-      else $windows.EventData.RuleSddlBuffer?
-    ),
-    target_user: move $windows.EventData.TargetUser?,
-    target_process_id: move $windows.EventData.TargetProcessId?,
-    target_logon_uid: move $windows.EventData.TargetLogonId?,
-    file_hash: move $windows.EventData.FileHash?,
-  },
+  ),
+  hash: move $windows.EventData.FileHash?,
+  collection: (
+    $windows.EventData.PolicyName? else $windows.EventData.PolicyNameBuffer?
+  ),
 }
-drop $windows.EventData.FullFilePathBuffer?, $windows.EventData.FilePathBuffer?,
-  $windows.EventData.PolicyNameBuffer?, $windows.EventData.RuleNameBuffer?,
-  $windows.EventData.RuleSddlBuffer?
-$ocsf.application.data.file_path = (
-  $ocsf.application.data.file_path
-  else $ocsf.application.data.normalized_file_path
-)
-$ocsf.application.name = $ocsf.application.data.file_path.split("\\")[-1]
-$ocsf.application.type = $ocsf.application.data.policy_name
+_file.name = _file.path?.split("\\")[-1]?
+_file.object = {
+  path: _file.path,
+  name: _file.name,
+  type_id: 1,  // Regular File
+  hashes: [{algorithm_id: 99, algorithm: "FileHash", value: _file.hash}] if _file.hash != null else null,
+}
+_target = {
+  pid: (move $windows.EventData.TargetProcessId?).int(),
+  user: {uid: move $windows.EventData.TargetUser?} if $windows.EventData.TargetUser? != null else null,
+  session: {uid_alt: move $windows.EventData.TargetLogonId?} if $windows.EventData.TargetLogonId? != null else null,
+}
+
+match (_file.collection else "").to_upper() {
+  "EXE" => {
+    @name = "ocsf.process_activity"
+    $ocsf.category_uid = 1
+    $ocsf.class_uid = 1007
+    $ocsf.activity_id = 1  // Launch
+    _file.object.type_id = 8  // Executable File
+    // The process that AppLocker let start or not, and the process that
+    // started it, which writes the event.
+    $ocsf.process = {
+      pid: _target.pid,
+      name: _file.name,
+      file: _file.object,
+      user: _target.user,
+      session: _target.session,
+    }
+    $ocsf.actor = {
+      process: {
+        pid: move $windows.System.Execution?.ProcessID?,
+        ptid: move $windows.System.Execution?.ThreadID?,
+      },
+    }
+    drop $windows.System.Execution?
+  }
+  "DLL" => {
+    @name = "ocsf.module_activity"
+    $ocsf.category_uid = 1
+    $ocsf.class_uid = 1005
+    $ocsf.activity_id = 1  // Load
+    _file.object.type_id = 8  // Executable File
+    // AppLocker does not say how the DLL was loaded.
+    $ocsf.module = {file: _file.object}
+    $ocsf.actor = {
+      process: {pid: _target.pid, user: _target.user, session: _target.session},
+    }
+  }
+  "SCRIPT" => {
+    @name = "ocsf.script_activity"
+    $ocsf.category_uid = 1
+    $ocsf.class_uid = 1009
+    $ocsf.activity_id = 1  // Execute
+    // AppLocker names neither the script language nor its content.
+    $ocsf.script = {
+      type_id: 0,  // Unknown
+      file: _file.object,
+    }
+    $ocsf.actor = {
+      process: {pid: _target.pid, user: _target.user, session: _target.session},
+    }
+  }
+  _ => {
+    @name = "ocsf.application_lifecycle"
+    $ocsf.category_uid = 6
+    $ocsf.class_uid = 6002
+    $ocsf.activity_id = 3  // Start
+    $ocsf.application = {
+      uid: move $windows.EventData.Fqbn?,
+      name: _file.name,
+      type: _file.collection,
+      data: {
+        file_path: _file.path,
+        file_hash: _file.hash,
+        target_process_id: _target.pid,
+        target_user: _target.user?.uid?,
+        target_logon_uid: _target.session?.uid_alt?,
+      },
+    }
+  }
+}
+$ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
+drop _file, _target
