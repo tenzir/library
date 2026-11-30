@@ -12,11 +12,18 @@ description: |
   overlapping pages from tied timestamps or concurrent shifts), and fails
   loudly if any later page returns an unexpected item count or changed `total`.
 
+  The operator buffers all pages of the window in memory to reconcile distinct
+  UUIDs against `total` before emitting, so a validation failure emits zero
+  records. Lowering `limit` changes the number of HTTP requests, not this
+  memory bound. Start with roughly 15-minute case windows (around 1,000
+  fixture-sized records or fewer per run) and pass `max_items` for backfills
+  to fail fast on unexpectedly large windows.
+
   When `since` is set and `until` is omitted, `until` is captured once at the
   start of the run and reused on every page. For unattended polling, use
   overlapping closed windows, retry the same failed window without advancing
-  your checkpoint on partial output, and deduplicate downstream by tenant,
-  `uuid`, and `updated_at`.
+  your checkpoint until downstream delivery succeeds, and deduplicate
+  downstream by tenant, `uuid`, and `updated_at`.
 
   Pagination, ordering, and envelope parameters (`limit`, `offset`, `sort`,
   `direction`, `with_assets`, and `date[...]` when `since` is set) are
@@ -57,7 +64,14 @@ args:
     - name: limit
       type: int
       default: 100
-      description: Maximum number of cases requested per page.
+      description: Maximum number of cases requested per page (does not bound whole-window memory).
+    - name: max_items
+      type: int
+      default: null
+      description: |
+        Optional maximum `total` allowed for a single fetch. When set and page 0
+        advertises more cases than `max_items`, the operator aborts immediately
+        before fetching further pages so you can split the window.
     - name: with_assets
       type: bool
       default: false
@@ -94,6 +108,8 @@ strict {
   assert $date_field in ["created_at", "updated_at", "last_seen_at"],
     message=f"date_field must be created_at, updated_at, or last_seen_at, got `{$date_field}`"
   assert $limit >= 1, message=f"limit must be positive, got {$limit}"
+  assert $max_items == null or $max_items >= 1,
+    message=f"max_items must be positive, got {$max_items}"
   assert _until == null or _since != null, message="until requires since"
   assert _bad_keys.length() == 0,
     message=f"params cannot override reserved parameter(s): {_bad_keys.join(", ")}"
@@ -139,6 +155,8 @@ each {
         message=f"Sekoia cases returned {items.length()} items exceeding total {total}"
       assert total == 0 or items.length() > 0,
         message=f"Sekoia cases returned an empty page while total is {total}"
+      assert $max_items == null or total <= $max_items,
+        message=f"Sekoia cases window returned total={total}, exceeding max_items={$max_items}; split the [since, until] window into smaller intervals"
     }
   }
   _step = items.length()

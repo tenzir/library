@@ -78,42 +78,53 @@ tenant before routing production traffic through an OCSF intake.
 
 ## Pull alerts and cases
 
-`sekoia::alerts::fetch` and `sekoia::cases::fetch` stream alerts and cases
-from the Sekoia Operations Center API across offset pages. Both operators
-require exactly one JSON envelope per page, validate `items`, `total`, and
-`has_more` consistency, abort on overlapping UUIDs or unexpected page counts,
-and reserve pagination, ordering, and envelope query parameters against
-overrides in `params`.
+`sekoia::alerts::fetch` and `sekoia::cases::fetch` fetch alerts and cases from
+the Sekoia Operations Center API across offset pages. Both operators require
+exactly one JSON envelope per page, validate `items` and `total` (and
+`has_more` on alerts), reconcile distinct UUIDs against `total` across the
+entire window before emitting (so a validation failure emits zero records), and
+reserve pagination, ordering, and envelope query parameters against overrides
+in `params`.
 
 ```tql
+// Schedule example (not a durable checkpoint): 1m indexing lag plus 1m overlap
+// on a 5m cadence.
 every 5m {
   sekoia::alerts::fetch api_key=secret("SEKOIA_API_KEY"),
-    since=now() - 6m,
+    since=now() - 7m,
     until=now() - 1m,
     cases=true
   publish "sekoia-alerts"
 }
 ```
 
-### Recommended polling contract
+### Window sizing and polling contract
 
-Sekoia's list endpoints use offset pagination without a documented snapshot
-cursor or compound `(timestamp, uuid)` keyset, so treat multi-page exports as
-best-effort under concurrent mutation:
+Because `sekoia::alerts::fetch` and `sekoia::cases::fetch` buffer the entire
+window in memory before emitting to reconcile distinct UUIDs against `total`,
+lowering `limit` only changes HTTP request count—it does **not** bound window
+memory. By contrast, `sekoia::cti::fetch` streams page by page (a later page
+failure still fails the run, after earlier pages have already flowed).
 
+- **Start small and measure**: start with roughly **5-minute alert windows**
+  and **15-minute case windows**, targeting **around 1,000 fixture-sized
+  records or fewer per run** until measured on your deployment. Shorten windows
+  for bursts, large `stix=true` payloads, attached cases/assets, or low-memory
+  nodes.
 - **Use bounded overlapping windows**: pass `since` and a fixed `until`
-  (optionally lagged slightly behind `now()` for indexing latency), overlapping
-  the lower bound with the previous completed window. When `since` is set and
-  `until` is omitted, the operators capture `until = now()` once at run start
-  and reuse it across all pages.
-- **Retry the same window on failure**: because streaming can emit earlier
-  pages before a later page fails (for example if `total` shifts or a tied
-  timestamp causes an overlap), advance your durable checkpoint only after the
-  entire window succeeds and retry the same `[since, until]` window on error.
+  (optionally behind a small indexing lag), overlapping the lower bound with
+  the previous completed window (as shown with `now() - 7m` to `now() - 1m` on
+  a 5-minute cadence). When `since` is set and `until` is omitted, `until` is
+  captured once at run start (`now()`) and reused on every page.
+- **Checkpoint only after downstream delivery**: `every` is a schedule, not a
+  durable checkpoint. If a window fails (for example due to a `total` shift or
+  tied-timestamp overlap), retry the **same** `[since, until]` window and
+  advance your durable checkpoint only after complete downstream delivery.
 - **Deduplicate downstream**: upsert or deduplicate by tenant, `uuid`, and
   `updated_at` so overlapping windows and retries remain idempotent.
-- **Backfills**: walk small closed `[since, until]` windows from a known start
-  date rather than running a single unbounded export.
+- **Backfills**: slice historical backfills into bounded `[since, until]`
+  windows and set `max_items` (for example `max_items=2000`) to fail fast if a
+  window is unexpectedly large instead of buffering an unbounded export.
 
 Note that Sekoia's `GET /v1/sic/cases` endpoint returns at most the **first
 50** asset UUIDs per listed case when `with_assets=true`; query
