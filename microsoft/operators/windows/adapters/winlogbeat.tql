@@ -3,6 +3,18 @@ description: |
   Adapts a structured Windows Event Log event collected by Winlogbeat to the canonical
   Windows Event Log structure. The adapter preserves the remaining ECS and
   Winlogbeat fields as collector metadata.
+
+  Without the event XML (`include_xml: true`), Winlogbeat reports the level
+  only as a text, and renders Log Always (0), the level of most Security
+  events, as `information`. Such events then have `severity_id` 1
+  (Informational), whereas the same events from the event XML or other
+  collectors have 0 (Unknown).
+
+  The logger is the Winlogbeat agent, named by `agent.name`. Its device is the
+  computer of the event only when the agent name matches the host part of
+  that computer, which holds when Winlogbeat reads its local event log. For
+  forwarded events, the logger has no device, because Winlogbeat names
+  neither its own host nor sets `host.name` to it.
 args:
   positional:
     - name: input
@@ -154,14 +166,17 @@ if $windows.canonical? != null {
 $windows.canonical.RawData = $windows.winlogbeat.event?.original?
 // Winlogbeat sets `host.name` to the computer of the event when it reads
 // forwarded events, so it does not name the host that runs Winlogbeat and
-// stays in unmapped. The agent name names the Winlogbeat instance. Like the
-// other collector adapters, the logger device is the computer of the event,
-// which reads its local event log.
+// stays in unmapped. The agent name names the Winlogbeat instance, which
+// runs on the computer of the event when it reads its local event log, as the
+// other collector adapters assume. Forwarded events name another computer,
+// so their logger has no device.
+_agent = ($windows.winlogbeat.agent?.name? else "").to_lower()
+_local = _agent == "" or _agent == ($windows.canonical.System.Computer? else "").split(".")[0].to_lower()
 $windows.canonical.Logger = {
   device: {
     hostname: $windows.canonical.System.Computer,
     type_id: 0,  // Unknown
-  },
+  } if _local else null,
   log_name: move $windows.winlogbeat.winlog.channel?,
   log_provider: "Winlogbeat",
   // `parse_json(raw=true)` keeps the creation time a string.
@@ -174,6 +189,7 @@ $windows.canonical.Logger = {
   uid: move $windows.winlogbeat.agent?.id?,
   version: move $windows.winlogbeat.agent?.version?,
 }
+drop _agent, _local
 // These fields duplicate the canonical Windows envelope or the logger object.
 // Consume them here so `unmapped` retains only collector details for which no
 // OCSF destination exists.
