@@ -85,7 +85,7 @@ if $openssh._role == "standalone" {
         role: $openssh._role,
         terminal: $openssh._terminal,
         outcome: $openssh._terminal_outcome,
-        o: $openssh,
+        o: $openssh.print_ndjson(),
       }),
       _host=$openssh._host,
       _pid=$openssh._pid
@@ -97,6 +97,22 @@ if $openssh._role == "standalone" {
   // lexicographic sort orders by time and keeps the source order among
   // records with the same timestamp.
   _records = _records.sort()
+  // The records travel as JSON text through the window, which is cheaper to
+  // collect than the wide record. Parsing restores the address and time types.
+  _records = _records.map(r => {
+    ...r,
+    o: r.o.parse_json(),
+  })
+  _records = _records.map(r => {
+    ...r,
+    o: {
+      ...r.o,
+      listen_ip: ip(r.o.listen_ip),
+      source: {ip: ip(r.o.source.ip), port: r.o.source.port},
+      destination: {ip: ip(r.o.destination.ip), port: r.o.destination.port},
+      syslog: {...r.o.syslog, timestamp: time(r.o.syslog.timestamp)},
+    },
+  })
   _touts = _records.where(r => r.terminal).map(r => {t: r.t, i: r.i, outcome: r.outcome})
   _fevs = _records.where(r => r.role == "failure_evidence").map(r => {t: r.t, i: r.i})
   _keyed = _records.map(r => {
