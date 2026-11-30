@@ -10,6 +10,14 @@ description: |
   get-bulk, or set request PDU. Traps and informs, which agents send on their
   own, and responses don't count.
 
+  The severity grades the access that the request attempts:
+
+  - Medium for read requests (get, get-next, get-bulk) with `public`, the
+    CVSS 3.1 base severity of CVE-1999-0517.
+  - High for any set request, and for any request with `private`, the
+    default read-write community. A Zeek session counts as a set request when
+    it has at least one.
+
   Each request becomes one Detection Finding. To report a device only once,
   deduplicate the findings, for example with
   `deduplicate evidences[0].dst_endpoint.ip, distance=1d`.
@@ -24,8 +32,12 @@ where (
   unmapped.snmp?.pdu_type? in $request_pdus
   or (unmapped.get_requests? else 0) + (unmapped.get_bulk_requests? else 0) + (unmapped.set_requests? else 0) > 0
 )
-// The severity follows the CVSS 3.1 base severity Medium of CVE-1999-0517,
-// "An SNMP community name is the default (e.g. public), null, or missing."
+_community = unmapped.community? else unmapped.snmp.community
+_write = unmapped.snmp?.pdu_type? == "set_request" or (unmapped.set_requests? else 0) > 0
+_access = "set" if _write else "read"
+// Reads with `public` follow the CVSS 3.1 base severity Medium of
+// CVE-1999-0517, "An SNMP community name is the default (e.g. public), null,
+// or missing." Writes and the read-write default `private` are High.
 this = {
   time: now(),
   metadata: {
@@ -37,7 +49,7 @@ this = {
   class_uid: 2004,
   activity_id: 1,
   type_uid: 200401,
-  severity_id: 3,
+  severity_id: 4 if _write or _community == "private" else 3,
   status_id: 1,
   is_alert: true,
   start_time: time,
@@ -45,7 +57,7 @@ this = {
   finding_info: {
     uid: uuid(),
     title: "SNMP request with a default community",
-    desc: f"{src_endpoint.ip} sent an SNMP request with the default community \"{unmapped.community? else unmapped.snmp.community}\" to {dst_endpoint.ip}.",
+    desc: f"{src_endpoint.ip} sent an SNMP {_access} request with the default community \"{_community}\" to {dst_endpoint.ip}.",
     analytic: {
       name: "SNMP default community",
       uid: "tenzir::detect::network::snmp_default_community",
