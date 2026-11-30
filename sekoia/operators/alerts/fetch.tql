@@ -1,14 +1,24 @@
 ---
 description: |
   Fetches alerts from the Sekoia Operations Center API (`GET /v1/sic/alerts`)
-  and streams one event per alert with schema `sekoia.alert`. Wrap the operator
-  in `every` to poll continuously.
+  and emits one event per alert with schema `sekoia.alert` after reconciling
+  distinct UUIDs against `total` across the window. Wrap the operator in
+  `every` to poll continuously.
 
-  The operator sorts alerts ascending by `date_field`, validates every response
-  envelope strictly (`items`, integer `total`, and `has_more` consistency on
-  every page including the first), steps offsets by the page size confirmed on
-  page zero, and fails loudly if a later page returns fewer or more items than
-  expected, changes `total`, or reports contradictory `has_more` metadata.
+  The operator sorts alerts ascending by `date_field`, requires exactly one
+  JSON response envelope per HTTP request (rejecting bodyless `204`/`200` and
+  multi-document responses), validates `items`, integer `total`, and
+  `has_more` consistency on every page, validates non-empty distinct `uuid`
+  values across pages (aborting on overlapping pages from tied timestamps or
+  concurrent shifts), and fails loudly if any later page returns an unexpected
+  item count or changed `total`.
+
+  When `since` is set and `until` is omitted, `until` is captured once at the
+  start of the run and reused on every page. Neither UUID uniqueness nor total
+  checks prove a snapshot under arbitrary concurrent inserts or deletes; for
+  unattended polling, use overlapping closed windows, retry the same failed
+  window without advancing your checkpoint on partial output, and deduplicate
+  downstream by tenant, `uuid`, and `updated_at`.
 
   Pagination, ordering, and envelope parameters (`limit`, `offset`, `sort`,
   `direction`, `with_count`, `stix`, `cases`, and `date[...]` when `since`
@@ -40,8 +50,8 @@ args:
       type: time
       default: null
       description: |
-        End of the time range (inclusive) for `date_field`. Defaults to
-        `now()` when `since` is set.
+        End of the time range (inclusive) for `date_field`. Captured once at
+        run start (`now()`) when `since` is set and `until` is omitted.
     - name: date_field
       type: string
       default: "created_at"
@@ -116,16 +126,20 @@ _query = (_params.keys()
   .map(k => f"{k.encode_url()}={string(_params[k]).encode_url()}")
   .join("&"))
 
-// Fetch page 0 and validate its envelope and continuation metadata strictly,
-// including contradictory has_more on a single-page response.
+// Fetch page 0 and require exactly one valid JSON response envelope (a
+// bodyless 204 or multi-document body must fail, never look like empty EOF).
 each {
   strict {
     from_http f"{$base}/v1/sic/alerts?{$this._query}&offset=0",
       headers=$headers {
       read_json raw=true
-      assert type_kind(items?) == "list",
+      summarize _envelopes=collect(this)
+      assert _envelopes.length() == 1,
+        message=f"Sekoia alerts page 0 returned {_envelopes.length()} response envelope(s), expected 1"
+      this = _envelopes.first()
+      assert "items" in this.keys() and type_kind(items) == "list",
         message="Sekoia alerts response is missing an `items` list"
-      assert type_kind(total?) in ["int", "uint"] and total >= 0,
+      assert "total" in this.keys() and type_kind(total) in ["int", "uint"] and total >= 0,
         message="Sekoia alerts response is missing a non-negative integer `total`"
       assert has_more? == null or type_kind(has_more?) == "bool",
         message="Sekoia alerts response has a non-boolean `has_more`"
@@ -158,23 +172,26 @@ each {
   _expected_count = (_expected_total - _offset) if _is_last else _step
 }
 
-// Stream each page sequentially. Every subsequent page must match the
-// expected total, expected item count (catching mid-stream short pages that
-// would otherwise skip records), and has_more consistency.
+// Stream each page sequentially, requiring exactly one envelope per page,
+// exact expected item count, consistent total, and consistent has_more.
 each parallel=1 {
   from $this
   if _is_first {
     unroll items
-    this = items
+    this = {_expected_total: _expected_total, item: items}
   } else {
     each {
       strict {
         from_http f"{$base}/v1/sic/alerts?{$this._query}&offset={$this._offset}",
           headers=$headers {
           read_json raw=true
-          assert type_kind(items?) == "list",
+          summarize _envelopes=collect(this)
+          assert _envelopes.length() == 1,
+            message=f"Sekoia alerts at offset {$this._offset} returned {_envelopes.length()} response envelope(s), expected 1"
+          this = _envelopes.first()
+          assert "items" in this.keys() and type_kind(items) == "list",
             message="Sekoia alerts response is missing an `items` list"
-          assert type_kind(total?) in ["int", "uint"] and total >= 0,
+          assert "total" in this.keys() and type_kind(total) in ["int", "uint"] and total >= 0,
             message="Sekoia alerts response is missing a non-negative integer `total`"
           assert total == $this._expected_total,
             message=f"Sekoia alerts total changed from {$this._expected_total} to {total} at offset {$this._offset}"
@@ -189,8 +206,26 @@ each parallel=1 {
         }
       }
       unroll items
-      this = items
+      this = {_expected_total: $this._expected_total, item: items}
     }
   }
 }
+
+// Reconcile non-empty distinct UUIDs against `total` across all pages before
+// emitting so overlapping pages from tied timestamps fail loudly with zero
+// partial output and exact ascending order is preserved.
+strict {
+  assert type_kind(item.uuid?) == "string" and item.uuid.trim() != "",
+    message="Sekoia alert item is missing a non-empty `uuid`"
+}
+summarize expected=max(_expected_total),
+  received=count(),
+  distinct_uuids=count_distinct(item.uuid),
+  rows=collect(item)
+strict {
+  assert expected == null or (received == expected and distinct_uuids == expected),
+    message=f"Sekoia alerts returned {distinct_uuids} distinct UUIDs across {received} items (expected {expected}); retry the bounded window"
+}
+unroll rows
+this = rows
 @name = "sekoia.alert"

@@ -204,6 +204,33 @@ def _handler(store: Store):
                 else:
                     self._json(200, {"items": alerts_data[1:2], "total": 4, "has_more": True})
                 return
+            if fault == "bodyless_204":
+                self._empty_204()
+                return
+            if fault == "page2_204":
+                if offset_q == 0:
+                    four = [
+                        {**alerts_data[i % len(alerts_data)], "uuid": f"11111111-1111-4111-8111-11111111900{i + 1}", "short_id": f"AL800{i + 1}"}
+                        for i in range(4)
+                    ]
+                    self._json(200, {"items": four[0:2], "total": 4, "has_more": True})
+                else:
+                    self._empty_204()
+                return
+            if fault == "multi_envelope":
+                self._raw_json(200, b'{"items":[],"total":0,"has_more":false}\n{"items":[],"total":0,"has_more":false}\n')
+                return
+            if fault == "overlapping_uuids":
+                # Four alerts tied on created_at; page 0 returns [1,2], page 1 returns [2,4] (UUID 3 dropped!).
+                four = [
+                    {**alerts_data[0], "uuid": f"11111111-1111-4111-8111-11111111800{i + 1}", "short_id": f"AL700{i + 1}"}
+                    for i in range(4)
+                ]
+                if offset_q == 0:
+                    self._json(200, {"items": [four[0], four[1]], "total": 4, "has_more": True})
+                else:
+                    self._json(200, {"items": [four[1], four[3]], "total": 4, "has_more": False})
+                return
 
             items = [json.loads(json.dumps(a)) for a in alerts_data]
             if "date[created_at]" in query:
@@ -270,6 +297,26 @@ def _handler(store: Store):
                     self._json(200, {"items": cases_data[0:1], "total": 3})
                 else:
                     self._json(200, {"items": cases_data[1:2]})
+                return
+            if fault == "page2_204":
+                if offset_q == 0:
+                    four = [
+                        {**cases_data[i % len(cases_data)], "uuid": f"aaaa1111-1111-4111-8111-11111111900{i + 1}", "short_id": f"CA800{i + 1}"}
+                        for i in range(4)
+                    ]
+                    self._json(200, {"items": four[0:2], "total": 4})
+                else:
+                    self._empty_204()
+                return
+            if fault == "overlapping_uuids":
+                four = [
+                    {**cases_data[0], "uuid": f"aaaa1111-1111-4111-8111-11111111800{i + 1}", "short_id": f"CA700{i + 1}"}
+                    for i in range(4)
+                ]
+                if offset_q == 0:
+                    self._json(200, {"items": [four[0], four[1]], "total": 4})
+                else:
+                    self._json(200, {"items": [four[1], four[3]], "total": 4})
                 return
             if fault == "short_middle_page":
                 six = [
@@ -341,6 +388,18 @@ def _handler(store: Store):
             if feed_id == "fault-nonstring-cursor":
                 self._json(200, {"items": [cti_objects[0]], "next_cursor": 12345})
                 return
+            if feed_id == "fault-204":
+                self._empty_204()
+                return
+            if feed_id == "fault-page2-204":
+                if query.get("cursor", [None])[0] is None:
+                    self._json(200, {"items": [cti_objects[0]], "next_cursor": "c2"})
+                else:
+                    self._empty_204()
+                return
+            if feed_id == "fault-multi-envelope":
+                self._raw_json(200, b'{"items":[],"next_cursor":null}\n{"items":[],"next_cursor":null}\n')
+                return
             if feed_id == "fault-repeated-cursor":
                 with store.lock:
                     store.cti_repeated_cursor_hits += 1
@@ -401,6 +460,12 @@ def _handler(store: Store):
             if value == "fault-malformed":
                 self._json(200, {"unexpected": True})
                 return
+            if value == "fault-204":
+                self._empty_204()
+                return
+            if value == "fault-multi-envelope":
+                self._raw_json(200, b'{"items":[],"has_more":false}\n{"items":[],"has_more":false}\n')
+                return
             if not obs_type or not value:
                 self._json(400, {"message": "type and value are required"})
                 return
@@ -446,6 +511,21 @@ def _handler(store: Store):
             if extra_headers:
                 for k, v in extra_headers.items():
                     self.send_header(k, v)
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        def _empty_204(self) -> None:
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def _raw_json(self, status: int, body: bytes) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             try:
                 self.wfile.write(body)

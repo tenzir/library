@@ -1,14 +1,22 @@
 ---
 description: |
   Fetches investigation cases from the Sekoia Operations Center API
-  (`GET /v1/sic/cases`) and streams one event per case with schema
-  `sekoia.case`. Wrap the operator in `every` to poll continuously.
+  (`GET /v1/sic/cases`) and emits one event per case with schema
+  `sekoia.case` after reconciling distinct UUIDs against `total` across the
+  window. Wrap the operator in `every` to poll continuously.
 
-  The operator sorts cases ascending by `date_field`, validates every response
-  envelope strictly (`items` and integer `total` on every page), steps offsets
-  by the page size confirmed on page zero, and fails loudly if a later page
-  returns fewer or more items than expected, omits `total`, or changes `total`
-  mid-export.
+  The operator sorts cases ascending by `date_field`, requires exactly one
+  JSON response envelope per HTTP request (rejecting bodyless `204`/`200` and
+  multi-document responses), validates `items` and integer `total` on every
+  page, validates non-empty distinct `uuid` values across pages (aborting on
+  overlapping pages from tied timestamps or concurrent shifts), and fails
+  loudly if any later page returns an unexpected item count or changed `total`.
+
+  When `since` is set and `until` is omitted, `until` is captured once at the
+  start of the run and reused on every page. For unattended polling, use
+  overlapping closed windows, retry the same failed window without advancing
+  your checkpoint on partial output, and deduplicate downstream by tenant,
+  `uuid`, and `updated_at`.
 
   Pagination, ordering, and envelope parameters (`limit`, `offset`, `sort`,
   `direction`, `with_assets`, and `date[...]` when `since` is set) are
@@ -40,8 +48,8 @@ args:
       type: time
       default: null
       description: |
-        End of the time range (inclusive) for `date_field`. Defaults to
-        `now()` when `since` is set.
+        End of the time range (inclusive) for `date_field`. Captured once at
+        run start (`now()`) when `since` is set and `until` is omitted.
     - name: date_field
       type: string
       default: "created_at"
@@ -119,9 +127,13 @@ each {
     from_http f"{$base}/v1/sic/cases?{$this._query}&offset=0",
       headers=$headers {
       read_json raw=true
-      assert type_kind(items?) == "list",
+      summarize _envelopes=collect(this)
+      assert _envelopes.length() == 1,
+        message=f"Sekoia cases page 0 returned {_envelopes.length()} response envelope(s), expected 1"
+      this = _envelopes.first()
+      assert "items" in this.keys() and type_kind(items) == "list",
         message="Sekoia cases response is missing an `items` list"
-      assert type_kind(total?) in ["int", "uint"] and total >= 0,
+      assert "total" in this.keys() and type_kind(total) in ["int", "uint"] and total >= 0,
         message="Sekoia cases response is missing a non-negative integer `total`"
       assert items.length() <= total,
         message=f"Sekoia cases returned {items.length()} items exceeding total {total}"
@@ -152,16 +164,20 @@ each parallel=1 {
   from $this
   if _is_first {
     unroll items
-    this = items
+    this = {_expected_total: _expected_total, item: items}
   } else {
     each {
       strict {
         from_http f"{$base}/v1/sic/cases?{$this._query}&offset={$this._offset}",
           headers=$headers {
           read_json raw=true
-          assert type_kind(items?) == "list",
+          summarize _envelopes=collect(this)
+          assert _envelopes.length() == 1,
+            message=f"Sekoia cases at offset {$this._offset} returned {_envelopes.length()} response envelope(s), expected 1"
+          this = _envelopes.first()
+          assert "items" in this.keys() and type_kind(items) == "list",
             message="Sekoia cases response is missing an `items` list"
-          assert type_kind(total?) in ["int", "uint"] and total >= 0,
+          assert "total" in this.keys() and type_kind(total) in ["int", "uint"] and total >= 0,
             message="Sekoia cases response is missing a non-negative integer `total`"
           assert total == $this._expected_total,
             message=f"Sekoia cases total changed from {$this._expected_total} to {total} at offset {$this._offset}"
@@ -170,8 +186,23 @@ each parallel=1 {
         }
       }
       unroll items
-      this = items
+      this = {_expected_total: $this._expected_total, item: items}
     }
   }
 }
+
+strict {
+  assert type_kind(item.uuid?) == "string" and item.uuid.trim() != "",
+    message="Sekoia case item is missing a non-empty `uuid`"
+}
+summarize expected=max(_expected_total),
+  received=count(),
+  distinct_uuids=count_distinct(item.uuid),
+  rows=collect(item)
+strict {
+  assert expected == null or (received == expected and distinct_uuids == expected),
+    message=f"Sekoia cases returned {distinct_uuids} distinct UUIDs across {received} items (expected {expected}); retry the bounded window"
+}
+unroll rows
+this = rows
 @name = "sekoia.case"
