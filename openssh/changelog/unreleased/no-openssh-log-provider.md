@@ -15,3 +15,4 @@ The OpenSSH normalization changes some metadata and classes:
 - `dst_endpoint.svc_name` is no longer set.
 - Every event sets `metadata.correlation_uid` to `<host>:sshd:<pid>`. Authentication keeps the daemon's process ID in `logon_process.pid`, all other classes in `unmapped.process_id`. `session.uid` is no longer derived from host and process; the session number stays in `unmapped.session.session_id`.
 - `status_detail` uses sshd's wording, such as `Invalid user`, `Failed password`, or `Accepted publickey`, instead of internal names such as `invalid_user`.
+- SSH Activity for a connection without a verdict sets `auth_type_id` from the login method the client offered, such as `publickey` or `keyboard-interactive`.
