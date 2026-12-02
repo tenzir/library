@@ -108,18 +108,29 @@ if $event.smb.share? != "" {
 
 $ocsf.status_code = move $event.smb.status_code?
 $ocsf.status_detail = move $event.smb.status?
-// STATUS_MORE_PROCESSING_REQUIRED asks the client to continue a session setup.
-match $ocsf.status_detail {
-  "STATUS_SUCCESS" => {
-    $ocsf.status_id = 1
-  }
-  "STATUS_MORE_PROCESSING_REQUIRED" | null => {
-    $ocsf.status_id = 0
-  }
-  _ => {
-    $ocsf.status_id = 2
-  }
-}
+// The severity bits of the NT status code (MS-ERREF 2.3) decide the outcome,
+// as in the Zeek mapping:
+// - Success, such as `STATUS_SUCCESS`: Success.
+// - Informational and warning, such as `STATUS_NO_MORE_FILES` at the end of a
+//   directory listing: Unknown.
+// - Error, such as `STATUS_ACCESS_DENIED`: Failure. SMB1 DOS errors, whose
+//   names lack the `STATUS_` prefix, are errors too.
+// `STATUS_MORE_PROCESSING_REQUIRED` asks the client to continue a session
+// setup and `STATUS_PENDING` to wait for an asynchronous response, so both
+// are Unknown.
+$event._code = int($ocsf.status_code?.replace("0x", ""), base=16)
+$ocsf.status_id = 0 if (
+  $ocsf.status_detail? in [null, "STATUS_MORE_PROCESSING_REQUIRED", "STATUS_PENDING"]
+) else (
+  (1 if $ocsf.status_detail == "STATUS_SUCCESS" else 2) if $event._code == null else (
+    1 if $event._code == 0 else (
+      2 if not $ocsf.status_detail.starts_with("STATUS_") else (
+        1 if $event._code < 1073741824 else (2 if $event._code >= 3221225472 else 0)
+      )
+    )
+  )
+)
+drop $event._code
 
 // --- Finalize ---------------------------------
 
