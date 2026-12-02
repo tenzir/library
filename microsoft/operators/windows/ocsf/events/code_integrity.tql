@@ -17,8 +17,10 @@ args:
       type: int
     - name: status_detail
       description: |
-        Describes the outcome. Defaults to the App Control policy decision:
-        audited for status 1 and blocked for status 2.
+        Describes a loaded image that no policy decided on. Without it, the
+        event reports an App Control policy decision: a block for status 2,
+        and for status 1 an audit, which let the file load although the
+        policy would have blocked it.
       type: string
       default: null
     - name: severity_id
@@ -34,17 +36,13 @@ $ocsf.activity_id = 3  // Start
 $ocsf.type_uid = 600203
 $ocsf.status_id = $status_id
 $ocsf.metadata.profiles = ["host", "security_control"]
-let $outcomes = {
-  "1": {
-    status_detail: "Audited by App Control policy",
-  },
-  "2": {
-    status_detail: "Blocked by App Control policy",
-  },
-}
-let $outcome = $outcomes[$status_id.string()]
 $ocsf.severity_id = $severity_id else $ocsf.severity_id
-$ocsf.status_detail = $status_detail else $outcome.status_detail
+if $status_detail != null {
+  $ocsf.status_detail = $status_detail
+} else {
+  $ocsf.action_id = 2 if $status_id == 2 else 1  // Denied or Allowed
+  $ocsf.disposition_id = 2 if $status_id == 2 else 15  // Blocked or Detected
+}
 // Code Integrity reports file names as device paths. App Control decisions
 // (3076/3077) name their fields with spaces, such as `File Name`, while other
 // events use names such as `FileNameBuffer`.
