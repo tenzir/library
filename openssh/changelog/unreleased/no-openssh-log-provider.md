@@ -17,3 +17,5 @@ The OpenSSH normalization changes some metadata and classes:
 - `status_detail` uses sshd's wording, such as `Invalid user`, `Failed password`, or `Accepted publickey`, instead of internal names such as `invalid_user`.
 - SSH Activity for a connection without a verdict sets `auth_type_id` from the login method the client offered, such as `publickey` or `keyboard-interactive`.
 - `severity_id` comes only from the Syslog level, through the library's shared level table: emergency, alert, and critical become Critical, error Medium, warning Low, and notice, informational, and debug Informational. Records without a level, such as RFC 3164 lines without a priority or structured input, get Unknown instead of Informational.
+- `is_mfa` is set only to `true`, for a key plus a password or keyboard-interactive login. A single method leaves it unset, because PAM can run a second factor inside it.
+- Authentication sets `logon_process` only when the record has a process ID.
