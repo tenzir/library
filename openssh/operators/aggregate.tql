@@ -22,11 +22,13 @@ description: |
   each process, so the per-record work stays in one pass regardless of how
   many message templates participate.
 
-  An event leaves the operator when its window closes: 40 seconds after the
-  end of the minute, or after 30 seconds without input. `VERBOSE` session
-  records join their login in a second window, which collects by arrival for
-  10 seconds. Records of a reused child process ID that lie more than 5
-  minutes apart stay separate events.
+  An event leaves the operator when its window closes: once a later record of
+  any host carries a timestamp 40 seconds past the end of the minute, or 2
+  minutes after the window received its last record.
+
+  `VERBOSE` session records join their login in a second window, which
+  collects by arrival for 10 seconds. Records of a reused child process ID
+  that lie more than 5 minutes apart stay separate events.
 
   All hosts in one pipeline share the event-time clock of the windows. When a
   host's clock or forwarder lags the others by more than 40 seconds, the
@@ -71,12 +73,18 @@ if $openssh._role == "standalone" {
   // The window only holds the keyed collection; everything after it computes
   // on the per-process record lists and therefore instantiates once, not per
   // window firing.
-  // Advance event-time windows incrementally for bulk historical batches.
   // Records of one process often share a timestamp at whole-second
   // precision. Their arrival position keeps the source order among them.
   enumerate $openssh._seq
+  // One record per batch works around an engine hang in Tenzir 6.23 and
+  // 7.0.0-rc.9: with multi-record batches from a paced live stream, an
+  // event-time window can stop emitting and never finish at the end of input.
+  // Remove it once the engine fixes the hang.
   batch 1
-  window size=1min, on=$openssh.syslog.timestamp, tolerance=40s, idle_timeout=30s {
+  // Records of one window arrive at most the window size plus the tolerance
+  // apart, so a longer idle timeout never closes a window that can still
+  // receive records. A shorter one would drop a late record of a quiet host.
+  window size=1min, on=$openssh.syslog.timestamp, tolerance=40s, idle_timeout=2min {
     summarize \
       _records=collect({
         t: $openssh.syslog.timestamp,
