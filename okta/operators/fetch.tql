@@ -1,28 +1,90 @@
 ---
-description: Fetches Okta system logs via HTTP
+description: |
+  Streams events from the Okta System Log API.
+
+  By default, the operator issues a polling request: it starts at `since` and
+  follows the `next` link that Okta returns with every page. A polling request
+  never ends, because Okta always returns a `next` link, even for an empty page
+  once you caught up. The operator therefore runs until you stop the pipeline
+  and waits `paginate_delay` between requests, so it streams new events
+  without exceeding Okta's rate limits. Don't wrap it in `every`.
+
+  ```tql
+  okta::fetch "example.okta.com", bearer_token=secret("OKTA_BEARER_TOKEN")
+  publish "okta"
+  ```
+
+  Set `until` to fetch a fixed time range instead. Such a bounded request has
+  a last page, so the operator ends after it:
+
+  ```tql
+  okta::fetch "example.okta.com",
+    bearer_token=secret("OKTA_BEARER_TOKEN"),
+    since=2026-11-01T00:00:00Z,
+    until=2026-11-02T00:00:00Z
+  ```
+
+  Okta keeps events for 90 days and rejects a `since` that lies more than 180
+  days in the past. Polling requests order events by the time Okta stored
+  them, bounded requests by their `published` time.
 args:
   positional:
-   - name: domain
-     type: string
+    - name: domain
+      type: string
+      description: |
+        The Okta domain, such as `example.okta.com`. The operator uses HTTPS
+        unless the domain starts with a scheme, such as `http://`.
   named:
-   - name: limit
-     type: int
-     default: 200
-   - name: bearer_token
-     type: secret
-     default: null
-   - name: swss_token
-     type: secret
-     default: null
+    - name: since
+      type: time
+      default: null
+      description: |
+        The time of the first event to fetch. Defaults to 7 days before
+        `until`, or before now for a polling request.
+    - name: until
+      type: time
+      default: null
+      description: |
+        The end of the time range to fetch. When set, the operator ends after
+        the last page instead of polling for new events.
+    - name: limit
+      type: int
+      default: 1000
+      description: The number of events per page, at most 1000.
+    - name: paginate_delay
+      type: duration
+      default: 5s
+      description: |
+        The time to wait between requests. The default of 5 seconds makes 12
+        requests per minute, well below Okta's rate limit for the System Log
+        API, and fetches up to 200 events per second with the default
+        `limit`. Lower it to catch up faster with a large backlog.
+    - name: bearer_token
+      type: secret
+      default: null
+      description: An OAuth 2.0 access token with the `okta.logs.read` scope.
+    - name: swss_token
+      type: secret
+      default: null
+      description: An Okta API token, used when `bearer_token` isn't set.
 ---
 
-// See:
-// - https://developer.okta.com/docs/api/
-// - https://developer.okta.com/docs/api/openapi/okta-management/guides/overview/
+// See https://developer.okta.com/docs/reference/system-log-query/
+let $from = $since else ($until - 7d if $until != null)
+let $since_param = f"&since={string($from).encode_url()}" if $from != null else ""
+let $until_param = f"&until={string($until).encode_url()}" if $until != null else ""
+let $url = f"{$domain}/api/v1/logs?limit={$limit}{$since_param}{$until_param}"
 
-let $endpoint = f"https://{$domain}/api/v1/logs?limit={$limit}"
-let $auth = f"Bearer {$bearer_token}" if $bearer_token != null else f"SSWS {$swss_token}"
-
-from_http $endpoint, headers={Authorization: $auth}, paginate="link" {
+// Okta signals rate limits with HTTP 429 and resets them every minute. The
+// retries back off for up to about four minutes before the operator fails.
+// Choose the token in the operator call: a `let` can't compare secrets.
+from_http $url,
+  headers={
+    Authorization: f"Bearer {$bearer_token}" if $bearer_token != null else f"SSWS {$swss_token}",
+  },
+  paginate="link",
+  paginate_delay=$paginate_delay,
+  max_retry_count=10,
+  retry_delay=2s {
   okta::read arrays_of_objects=true
 }
