@@ -329,11 +329,13 @@ if ($event.ocsf.category_uid == 1 or $event.ocsf.category_uid == 3) and $event.u
   $event.ocsf.actor.user.name = $event.udm.principal.user.userDisplayName? else $event.udm.principal.user.userid?
   $event.ocsf.actor.user.uid = $event.udm.principal.user.userid?
 }
-if $event.udm.target?.user? != null {
+// Only these classes have a user, a group, or a file; elsewhere the UDM
+// fields stay in `unmapped`.
+if $event.udm.target?.user? != null and $event.ocsf.class_uid in [3001, 3002, 3005, 3006] {
   $event.ocsf.user.name = $event.udm.target.user.userDisplayName? else $event.udm.target.user.userid?
   $event.ocsf.user.uid = $event.udm.target.user.userid?
 }
-if $event.udm.target?.group? != null {
+if $event.udm.target?.group? != null and $event.ocsf.class_uid == 3006 {
   $event.ocsf.group.name = $event.udm.target.group.groupDisplayName?
   $event.ocsf.group.uid = $event.udm.target.group.productObjectId?
 }
@@ -371,7 +373,7 @@ if $event.udm.target?.process? != null {
   }
 }
 
-if $event.udm.target?.file? != null {
+if $event.udm.target?.file? != null and $event.ocsf.class_uid in [1001, 4002, 4008] {
   $event.ocsf.file.name = $event.udm.target.file.names?[0]?
   $event.ocsf.file.path = $event.udm.target.file.fullPath?
   $event.ocsf.file.size = $event.udm.target.file.size?
@@ -623,8 +625,12 @@ if $event.ocsf.class_uid != 0 {
   if $event.ocsf.category_uid in [1, 3] {
     drop $event.rest.principal.user.userDisplayName?, $event.rest.principal.user.userid?
   }
-  drop $event.rest.target.user.userDisplayName?, $event.rest.target.user.userid?,
-    $event.rest.target.group.groupDisplayName?, $event.rest.target.group.productObjectId?
+  if $event.ocsf.class_uid in [3001, 3002, 3005, 3006] {
+    drop $event.rest.target.user.userDisplayName?, $event.rest.target.user.userid?
+  }
+  if $event.ocsf.class_uid == 3006 {
+    drop $event.rest.target.group.groupDisplayName?, $event.rest.target.group.productObjectId?
+  }
   if $event.ocsf.category_uid == 1 and $event.udm.principal?.process? != null {
     if $event.ocsf.actor?.process?.pid? != null {
       drop $event.rest.principal.process.pid
@@ -648,11 +654,13 @@ if $event.ocsf.class_uid != 0 {
       drop $event.rest.target.process.file.names
     }
   }
-  drop $event.rest.target.file.fullPath?, $event.rest.target.file.size?,
-    $event.rest.target.file.createTime?, $event.rest.target.file.lastModificationTime?,
-    $event.rest.target.file.lastAccessTime?, $event.rest.target.file.sha256?
-  if $event.udm.target?.file?.names?.length() == 1 {
-    drop $event.rest.target.file.names
+  if $event.ocsf.class_uid in [1001, 4002, 4008] {
+    drop $event.rest.target.file.fullPath?, $event.rest.target.file.size?,
+      $event.rest.target.file.createTime?, $event.rest.target.file.lastModificationTime?,
+      $event.rest.target.file.lastAccessTime?, $event.rest.target.file.sha256?
+    if $event.udm.target?.file?.names?.length() == 1 {
+      drop $event.rest.target.file.names
+    }
   }
   drop $event.rest.network.sentBytes?, $event.rest.network.receivedBytes?,
     $event.rest.network.totalBytes?, $event.rest.network.sentPackets?,
@@ -710,7 +718,10 @@ if $event.ocsf.class_uid != 0 {
   // action. Findings also take their rule and summary from it.
   if $event.udm.securityResult?[0]? != null {
     $event._result = $event.udm.securityResult[0]
-    drop $event._result.severity?
+    // Severities outside the OCSF scale, such as ERROR, set no `severity_id`.
+    if $severity_ids[$event._result.severity?]? != null {
+      drop $event._result.severity
+    }
     if $event.ocsf.action_id? != null or $event.ocsf.class_uid == 3002 and $event.ocsf.status_id? != 0 {
       if $event._result.action?.length() == 1 {
         drop $event._result.action
