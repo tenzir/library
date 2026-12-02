@@ -3,7 +3,7 @@ title: Unknown severity for FoxIO inventory events
 type: change
 authors:
   - zedoraps
-created: 2026-11-29T22:52:39.728644Z
+created: 2026-12-02T11:28:29.37051Z
 ---
 
-FoxIO OSINT Inventory Info events now have `severity_id` 0 (Unknown) instead of 1, because the event itself has no severity.
+FoxIO OSINT Inventory Info events have an Unknown severity, because the event itself has none.
