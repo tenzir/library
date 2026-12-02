@@ -45,18 +45,26 @@ $ocsf.initiator_id = (
   1 if $event.biflow_direction? == 1 else
   (2 if $event.biflow_direction? == 2 else 0)
 )
+// A denied flow failed.
 if $event.firewall_event? == 3 {
   $ocsf.action_id = 2
   $ocsf.disposition_id = 2
+  $ocsf.status_id = 2
 } else if $event.forwarding_status? != null and $event.forwarding_status < 256 {
   // IANA forwardingStatus (IE 89): status in the two high bits of the LSB.
   if $event.forwarding_status >= 64 and $event.forwarding_status < 128 {
     $ocsf.action_id = 1
     $ocsf.disposition_id = 1
-  } else if $event.forwarding_status in [129, 130] {
-    // 0x81 ACL deny, 0x82 ACL drop
+  } else if $event.forwarding_status == 129 {
+    // 0x81 ACL deny
     $ocsf.action_id = 2
     $ocsf.disposition_id = 2
+    $ocsf.status_id = 2
+  } else if $event.forwarding_status == 130 {
+    // 0x82 ACL drop
+    $ocsf.action_id = 2
+    $ocsf.disposition_id = 6
+    $ocsf.status_id = 2
   }
 }
 
@@ -88,30 +96,24 @@ $ocsf.traffic.timespan.duration = (
   else null
 )
 // Account for the 32-bit exporter uptime counter wrapping every 49.7 days.
-$ocsf.traffic.start_time = $ocsf.traffic.start_time else (
-  $event.netflow.export_time? - (
-    $event.netflow.sys_uptime? -
-      $event.flow_start_sys_up_time?.milliseconds()
-    if $event.netflow.sys_uptime? >=
-       $event.flow_start_sys_up_time?.milliseconds()
-    else $sys_uptime_period -
-         $event.flow_start_sys_up_time?.milliseconds() +
-         $event.netflow.sys_uptime?
+// Without the exporter uptime and export time, the offsets give no time and
+// stay in `unmapped`.
+if $ocsf.traffic.start_time == null and $event.flow_start_sys_up_time? != null and $event.netflow.sys_uptime? != null and $event.netflow.export_time? != null {
+  $ocsf.traffic.start_time = $event.netflow.export_time - (
+    $event.netflow.sys_uptime - $event.flow_start_sys_up_time.milliseconds()
+    if $event.netflow.sys_uptime >= $event.flow_start_sys_up_time.milliseconds()
+    else $sys_uptime_period - $event.flow_start_sys_up_time.milliseconds() + $event.netflow.sys_uptime
   )
-)
-drop $event.flow_start_sys_up_time?
-$ocsf.traffic.end_time = $ocsf.traffic.end_time else (
-  $event.netflow.export_time? - (
-    $event.netflow.sys_uptime? -
-      $event.flow_end_sys_up_time?.milliseconds()
-    if $event.netflow.sys_uptime? >=
-       $event.flow_end_sys_up_time?.milliseconds()
-    else $sys_uptime_period -
-         $event.flow_end_sys_up_time?.milliseconds() +
-         $event.netflow.sys_uptime?
+  drop $event.flow_start_sys_up_time
+}
+if $ocsf.traffic.end_time == null and $event.flow_end_sys_up_time? != null and $event.netflow.sys_uptime? != null and $event.netflow.export_time? != null {
+  $ocsf.traffic.end_time = $event.netflow.export_time - (
+    $event.netflow.sys_uptime - $event.flow_end_sys_up_time.milliseconds()
+    if $event.netflow.sys_uptime >= $event.flow_end_sys_up_time.milliseconds()
+    else $sys_uptime_period - $event.flow_end_sys_up_time.milliseconds() + $event.netflow.sys_uptime
   )
-)
-drop $event.flow_end_sys_up_time?
+  drop $event.flow_end_sys_up_time
+}
 
 $ocsf.time = $ocsf.traffic.start_time else
                    $ocsf.traffic.end_time else
