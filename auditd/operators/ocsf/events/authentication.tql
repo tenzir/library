@@ -47,31 +47,38 @@ if $audit.login? != null {
   }
 }
 
-// The actor is the process that runs the PAM stack, with its own user, such
-// as sshd running as root. Its login user stays in `actor.process.auid`.
+// The process that runs the PAM stack and validates the credentials, such as
+// sshd running as root, is the logon process. Host and PID join it with the
+// logs of that program, such as OpenSSH. Its login user stays in
+// `logon_process.auid`. Only an account switch, such as su or sudo, has an
+// actor: the calling user and process that switch the account.
 if $audit.syscall != null {
-  auditd::ocsf::actor $audit.syscall, $audit.syscall_enriched, $ocsf.actor, login_user=false
-  $ocsf.actor.process.cmd_line = $audit.proctitle?.join(" ")
-  drop $audit.proctitle?
-} else {
-  auditd::ocsf::actor $audit.record, $audit.record_enriched, $ocsf.actor, login_user=false
-}
-// The process that ran the PAM stack and validated the credentials, by its
-// program name and PID, such as sshd. Host and PID join it with the logs of
-// that program.
-if $ocsf.actor.process?.pid? != null or $ocsf.actor.process?.file?.name? != null {
-  $ocsf.logon_process = {
-    name: $ocsf.actor.process.file?.name?,
-    pid: $ocsf.actor.process.pid?,
+  auditd::ocsf::actor $audit.syscall, $audit.syscall_enriched, $audit._actor, login_user=false
+  if $audit._actor?.process? != null {
+    $audit._actor.process.cmd_line = $audit.proctitle?.join(" ")
+    drop $audit.proctitle?
   }
+} else {
+  auditd::ocsf::actor $audit.record, $audit.record_enriched, $audit._actor, login_user=false
+}
+if $audit._actor?.process? != null {
+  $ocsf.logon_process = $audit._actor.process
+  // Userspace records name the program only by its executable, which also
+  // names the process, such as sshd.
+  if $ocsf.logon_process.name? == null and $ocsf.logon_process.file?.name? != null {
+    $ocsf.logon_process.name = $ocsf.logon_process.file.name
+  }
+}
+if $ocsf.activity_id == 7 {
+  $ocsf.actor = $audit._actor
 }
 
 if $audit.type == "LOGIN" {
   // The kernel assigns the login user and session of a new login.
-  $ocsf.user = {uid: $ocsf.actor.process?.auid?.string()}
-  $ocsf.session = {uid: $ocsf.actor.session?.uid?}
-  if $ocsf.actor.process?.file?.name? != null {
-    $ocsf.service = {name: $ocsf.actor.process.file.name}
+  $ocsf.user = {uid: $audit._actor?.process?.auid?.string()}
+  $ocsf.session = {uid: $audit._actor?.session?.uid?}
+  if $audit._actor?.process?.file?.name? != null {
+    $ocsf.service = {name: $audit._actor.process.file.name}
   }
 } else {
   // The account that authenticates or logs in. sshd names unknown users
@@ -108,11 +115,14 @@ if $audit.type == "LOGIN" {
   // A virtual console, such as /dev/tty1, is a login at the machine itself.
   if ($audit._terminal? else "").match_regex(r"^(/dev/)?tty[0-9]+$") {
     $ocsf.logon_type_id = 2  // Interactive
+  } else if $audit._terminal? == "ssh" or $audit._program == "sshd" {
+    // A login through sshd comes from the network, as OpenSSH reports it.
+    $ocsf.logon_type_id = 3  // Network
   }
   drop $audit.record.terminal?, $audit._terminal
   // A combined login names the audit session that it opens or closes.
-  if $audit.login? != null and $ocsf.actor.session?.uid? != null {
-    $ocsf.session.uid = $ocsf.actor.session.uid
+  if $audit.login? != null and $audit._actor?.session?.uid? != null {
+    $ocsf.session.uid = $audit._actor.session.uid
   }
   // The program that consumed the PAM stack, such as sshd, sudo, or login.
   if $audit._program != null {
@@ -126,3 +136,4 @@ if $audit.login? != null and $audit.login.count > 1 {
   $ocsf.end_time = $audit.login.end_time
 }
 drop $audit._program, $audit._more, $audit.login?
+drop $audit._actor?
