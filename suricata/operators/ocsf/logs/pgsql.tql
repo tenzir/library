@@ -1,5 +1,4 @@
 ---
-description: Suricata EVE pgsql -> OCSF Base Event (0) with the severity of the server message.
 args:
   positional:
     - name: event
@@ -9,23 +8,27 @@ args:
       description: The OCSF output field.
       type: field
 ---
-
-suricata::ocsf::base $event, $ocsf
+// Network Activity has no database object, so the PostgreSQL messages keep
+// their original keys.
+suricata::ocsf::logs::traffic $event, $ocsf
+$ocsf.app_protocol_name = "pgsql"
 
 // An ErrorResponse or NoticeResponse states the severity of the server
 // message, which keeps its original key. `severity_non_localizable` is never
-// translated, but only servers from PostgreSQL 9.6 on send it. The levels
-// follow the PostgreSQL documentation:
-// - FATAL "caused the current session to abort", so it is too late for the
-//   session, as OCSF Fatal says.
-// - PANIC "caused all database sessions to abort", which PostgreSQL logs to
-//   syslog as CRIT.
-// - ERROR "caused the current command to abort", which it logs as ERR.
+// translated, but only servers from PostgreSQL 9.6 on send it. The severity
+// follows the syslog level that PostgreSQL itself logs each severity as, see
+// "Message Severity Levels" in the PostgreSQL documentation, and the shared
+// syslog level table:
+// - PANIC, "caused all database sessions to abort": CRIT, Critical.
+// - FATAL, "caused the current session to abort": ERR, Medium.
+// - ERROR, "caused the current command to abort": WARNING, Low.
+// - WARNING, NOTICE, INFO, LOG, and DEBUG: NOTICE, INFO, or DEBUG,
+//   Informational.
 let $severities = {
   PANIC: 5,
-  FATAL: 6,
-  ERROR: 3,
-  WARNING: 2,
+  FATAL: 3,
+  ERROR: 2,
+  WARNING: 1,
   NOTICE: 1,
   INFO: 1,
   LOG: 1,
