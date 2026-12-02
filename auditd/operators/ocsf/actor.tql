@@ -85,12 +85,44 @@ if $actor.process.group?.uid? == null and $actor.process.group?.name? == null {
 if $actor.process.pid == null {
   drop $actor.process
 }
+// The mapped fields leave the record. Placeholders and unset IDs say that the
+// value is unknown or that no login took place, so nothing remains to keep.
+// Without a process, the process fields stay in the record, except for the
+// user that the actor holds, and without a session the terminal stays too.
+if $actor.process? != null {
+  drop $fields.pid?, $fields.ppid?, $fields.comm?, $fields.exe?, $fields.uid?, $fields.gid?
+  drop $fields.euid?, $fields.egid?, $fields.auid?
+  drop $enriched.UID?, $enriched.GID?, $enriched.AUID?
+} else {
+  if $fields.uid? != null and ($fields.uid? in $unset or $actor.user?.uid? == $fields.uid) {
+    drop $fields.uid?, $enriched.UID?
+  }
+  if $fields.auid? != null and ($fields.auid? in $unset or $actor.user?.uid? == $fields.auid) {
+    drop $fields.auid?, $enriched.AUID?
+  }
+  if $fields.comm? in $placeholders {
+    drop $fields.comm?
+  }
+  if $fields.exe? in $placeholders {
+    drop $fields.exe?
+  }
+  if $fields.gid? in $unset {
+    drop $fields.gid?
+  }
+  if $fields.euid? in $unset {
+    drop $fields.euid?
+  }
+  if $fields.egid? in $unset {
+    drop $fields.egid?
+  }
+}
+if $fields.ses? == null or $fields.ses? in $unset or $actor.session? != null {
+  drop $fields.ses?
+}
+if $fields.tty? == null or $fields.tty? in $placeholders or $actor.session? != null {
+  drop $fields.tty?
+}
 // A record that names neither a process nor a user has no actor.
 if $actor.keys().length() == 0 {
   drop $actor
 }
-// Placeholders and unset IDs say that the value is unknown or that no login
-// took place, so nothing remains to keep.
-drop $fields.pid?, $fields.ppid?, $fields.comm?, $fields.exe?, $fields.uid?, $fields.gid?
-drop $fields.euid?, $fields.egid?, $fields.auid?, $fields.ses?, $fields.tty?
-drop $enriched.UID?, $enriched.GID?, $enriched.AUID?
