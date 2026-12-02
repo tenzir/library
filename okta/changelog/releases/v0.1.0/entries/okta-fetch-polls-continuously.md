@@ -3,6 +3,8 @@ title: Continuous polling with okta::fetch
 type: bugfix
 authors:
   - mavam
+prs:
+  - 287
 created: 2026-12-02T08:10:00Z
 ---
 

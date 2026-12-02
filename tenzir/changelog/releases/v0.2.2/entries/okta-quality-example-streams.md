@@ -3,6 +3,8 @@ title: Continuous Okta ingestion in the OCSF quality example
 type: bugfix
 authors:
   - mavam
+prs:
+  - 287
 created: 2026-12-02T08:10:03Z
 ---
 
