@@ -31,10 +31,15 @@ $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
 // The firewall_rule object belongs to the security_control profile.
 $ocsf.metadata.profiles = ["host", "security_control"]
 // Windows logs permitted events as Audit Success and blocked or dropped ones
-// as Audit Failure.
+// as Audit Failure. The permission is the decision of the filter, which the
+// action and disposition carry, and says nothing about whether the connection
+// succeeded, so a permitted event has an unknown status.
 $ocsf.action_id = $action_id
 $ocsf.disposition_id = $disposition_id
 microsoft::windows::ocsf::audit_status $windows, $ocsf
+if $ocsf.status_id == 1 {
+  $ocsf.status_id = 0  // Unknown
+}
 // Packet drops, listens, and binds (5152, 5154, 5158) spell the field
 // ProcessId, connections (5156, 5157) ProcessID.
 if $windows.EventData.ProcessId? != null and $windows.EventData.ProcessID? == null {
@@ -53,11 +58,13 @@ if $ocsf.connection_info.direction_id != 0 {
   drop $windows.EventData.Direction
 }
 drop $windows.EventData.Protocol?
-// Windows names the initiator as the source, like OCSF: the remote peer of
-// an inbound connection and the local host of an outbound one. A listen
-// (5154) names only the local address that listens, which is the destination
-// of the connections it accepts, and a bind (5158) only the local address
-// that the process binds. The interface belongs to the local endpoint.
+// Windows names the initiator as the source, like OCSF: the remote peer of an
+// inbound connection and the local host of an outbound one, as verified on
+// Windows 11, although Microsoft's 5156 reference calls the source the local
+// address. A listen (5154) names only the local address that listens, which
+// is the destination of the connections it accepts, and a bind (5158) only
+// the local address that the process binds. The interface belongs to the
+// local endpoint.
 _source = {
   ip: null,  // An IP address; see below.
   port: int(move $windows.EventData.SourcePort?),
