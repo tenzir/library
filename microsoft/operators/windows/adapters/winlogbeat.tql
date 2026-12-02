@@ -145,13 +145,16 @@ if $windows.canonical? != null {
       Operation_ESStoConsumerBinding: move $windows.canonical.UserData,
     }
   }
-  // Winlogbeat flattens the LogFileCleared section of cleared event logs
-  // (Security 1102, Eventlog 104) in the same way.
-  if $windows.canonical.UserData?.xml_name? == "LogFileCleared" {
-    drop $windows.canonical.UserData.xml_name
-    $windows.canonical.UserData = {
-      LogFileCleared: move $windows.canonical.UserData,
-    }
+  // Winlogbeat flattens the wrapper element of other UserData sections in the
+  // same way, such as `LogFileCleared` of cleared event logs (Security 1102,
+  // Eventlog 104), `EventXML` of Remote Desktop Services sessions (21–25,
+  // 1149), or `RuleAndFileData` of AppLocker (8002–8007). Restore it, so that
+  // the event has the shape of its event XML.
+  if type_kind($windows.canonical.UserData?.xml_name?) == "string" {
+    _wrapper = move $windows.canonical.UserData.xml_name
+    _section = move $windows.canonical.UserData
+    $windows.canonical.UserData = collect_record([[_wrapper, _section]])
+    drop _wrapper, _section
   }
   // Winlogbeat preserves Sysmon's uppercase GUID suffix, while Windows Event
   // XML exposes the same fields with a `Guid` suffix.

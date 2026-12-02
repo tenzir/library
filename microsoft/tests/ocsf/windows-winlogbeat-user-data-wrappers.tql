@@ -1,0 +1,66 @@
+// Winlogbeat without the event XML flattens the wrapper element of UserData
+// and records its name in `xml_name`. Remote Desktop Services sessions and
+// AppLocker decisions keep their data like from the event XML.
+let $base = {
+  "@timestamp": "2026-03-05T14:02:00.000Z",
+  agent: {name: "ws06", type: "winlogbeat", version: "9.0.0"},
+  log: {level: "information"},
+}
+from (
+  {
+    ...$base,
+    winlog: {
+      channel: "Microsoft-Windows-TerminalServices-RemoteConnectionManager/Operational",
+      computer_name: "ws06.example.com",
+      event_id: "1149",
+      provider_name: "Microsoft-Windows-TerminalServices-RemoteConnectionManager",
+      record_id: "401",
+      user_data: {xml_name: "EventXML", Param1: "mmuster", Param2: "EXAMPLE", Param3: "198.51.100.31"},
+    },
+  },
+  {
+    ...$base,
+    winlog: {
+      channel: "Microsoft-Windows-TerminalServices-LocalSessionManager/Operational",
+      computer_name: "ws06.example.com",
+      event_id: "21",
+      provider_name: "Microsoft-Windows-TerminalServices-LocalSessionManager",
+      record_id: "402",
+      user_data: {xml_name: "EventXML", User: "EXAMPLE\\mmuster", SessionID: "3", Address: "198.51.100.31"},
+    },
+  },
+  {
+    ...$base,
+    winlog: {
+      channel: "Microsoft-Windows-AppLocker/EXE and DLL",
+      computer_name: "ws06.example.com",
+      event_id: "8004",
+      provider_name: "Microsoft-Windows-AppLocker",
+      record_id: "403",
+      process: {pid: 2120, thread: {id: 2240}},
+      user_data: {
+        xml_name: "RuleAndFileData",
+        PolicyName: "EXE",
+        RuleId: "{00000000-0000-0000-0000-000000000000}",
+        RuleName: "-",
+        TargetUser: "S-1-5-21-1111111111-2222222222-3333333333-1105",
+        TargetProcessId: "4410",
+        FilePath: "%OSDRIVE%\\USERS\\PUBLIC\\TOOLS\\EXAMPLE-SYNC.EXE",
+        FullFilePath: "C:\\Users\\Public\\Tools\\example-sync.exe",
+        FileHash: "",
+        Fqbn: "-",
+        TargetLogonId: "0x3e7a1",
+      },
+    },
+  },
+)
+microsoft::windows::ocsf::normalize this
+this = ocsf_cast(this)
+select event_code = metadata.event_code,
+  class_uid,
+  activity_id,
+  user = user?,
+  src_endpoint = src_endpoint?,
+  process = process?,
+  unmapped_user_data = unmapped.UserData?
+sort event_code
