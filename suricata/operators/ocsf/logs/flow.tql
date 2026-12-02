@@ -12,7 +12,8 @@ args:
 
 // Suricata logs a flow when it ends or times out. For TCP, its flags and
 // state tell how the connection went, as Zeek's connection states do:
-// - A responder that resets the connection without a SYN refused it.
+// - A responder that resets the SYN of the originator without a SYN of its
+//   own refused the connection.
 // - Any other reset resets the connection.
 // - A SYN without any answer fails the connection.
 // - Both sides closing it closes the connection, a closing side alone fails
@@ -36,11 +37,17 @@ let $tcp_states = {
 if $event.event_type == "netflow" {
   $ocsf.activity_id = 6
 } else if $event.tcp?.rst? == true {
-  // `tcp_flags_tc` holds the flags of the responder in hex: RST is 0x04, SYN
-  // 0x02.
+  // `tcp_flags_ts` and `tcp_flags_tc` hold the flags of the originator and the
+  // responder in hex: RST is 0x04, SYN 0x02. A refusal answers a SYN that
+  // Suricata saw. Without it, such as midstream, the RST only resets.
+  $event._flags_ts = int($event.tcp.tcp_flags_ts? else "00", base=16)
   $event._flags_tc = int($event.tcp.tcp_flags_tc? else "00", base=16)
-  $ocsf.activity_id = 5 if bit_and($event._flags_tc, 4) == 4 and bit_and($event._flags_tc, 2) == 0 else 3
-  drop $event._flags_tc
+  $ocsf.activity_id = 5 if (
+    bit_and($event._flags_ts, 2) == 2
+    and bit_and($event._flags_tc, 4) == 4
+    and bit_and($event._flags_tc, 2) == 0
+  ) else 3
+  drop $event._flags_ts, $event._flags_tc
 } else if $event.tcp?.syn? == true and $event.flow?.pkts_toclient? == 0 {
   $ocsf.activity_id = 4
 } else {
