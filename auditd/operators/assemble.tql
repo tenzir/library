@@ -15,11 +15,12 @@ description: |
   The event holds `node`, `time`, and `serial`, the records under `records`,
   and the original lines in `raw_data`. Records group by node, time, and
   serial. Userspace and daemon records, such as `USER_LOGIN` or
-  `DAEMON_START`, form events of their own. The end-of-event marker `EOE`
+  `DAEMON_START`, form events of their own, but wait in the same windows as
+  kernel records, so that all records keep their relative order. The end-of-event marker `EOE`
   carries no data and is not kept. A line that is not a record becomes an
   event that holds only `raw_data`.
 
-  Kernel records wait in session windows on the processing time: a window
+  All records wait in session windows on the processing time: a window
   opens with the first record that arrives, takes the records that follow
   within one second of each other, and closes after one second without a
   record or five seconds after it opened. An event is complete within five
@@ -53,28 +54,23 @@ args:
 if $record == null {
   // A line that is not a Linux Audit record passes through with its text.
   $record = {raw_data: $line} if $line != null and $line.trim() != "" else null
-} else if $record.type.match_regex(r"^(?:USER|CRED_|ACCT_|ADD_|DEL_|GRP_MGMT|ROLE_|SERVICE_|SYSTEM_|DAEMON_|SOFTWARE_UPDATE|TRUSTED_APP|CRYPTO_|USYS_|LABEL_|AVC_PATH_INVALID)") {
-  // Userspace programs and the audit daemon submit every record on its own,
-  // and daemon records can reuse serial zero, so these records are events of
-  // their own and need no waiting.
-  $record = {
-    node: $record.node,
-    time: $record.time,
-    serial: $record.serial,
-    records: [drop_null_fields({type: $record.type, fields: $record.fields, enriched: $record.enriched})],
-    raw_data: $line,
-  }
 } else {
   // Kernel records of one event share their stamp and arrive together, within
   // milliseconds. Session windows on the processing time collect them, so a
   // burst of records stays together. The stamps of
   // the records play no part, so neither old stamps, such as the kernel
   // backlog at daemon start, nor host clocks can make a record late.
+  // Userspace programs and the audit daemon submit every record on its own,
+  // and daemon records can reuse serial zero, so their own line keeps them
+  // apart. They pass the same window as kernel records, so that a login's
+  // PAM records and its kernel LOGIN record keep their relative timing.
+  _own = $line if $record.type.match_regex(r"^(?:USER|CRED_|ACCT_|ADD_|DEL_|GRP_MGMT|ROLE_|SERVICE_|SYSTEM_|DAEMON_|SOFTWARE_UPDATE|TRUSTED_APP|CRYPTO_|USYS_|LABEL_|AVC_PATH_INVALID)") else null
   window gap=1s, size=5s {
     summarize \
       _node=$record.node,
       _time=$record.time,
       _serial=$record.serial,
+      _own,
       // Collecting records of many shapes is costly. Their JSON text is one
       // shape, and the records parse back after grouping.
       _records=collect(drop_null_fields({type: $record.type, fields: $record.fields, enriched: $record.enriched}).print_json()),
@@ -88,6 +84,6 @@ if $record == null {
     records: ("[" + _records.join(",") + "]").parse_json(raw=true).where(r => r.type != "EOE"),
     raw_data: _lines.join("\n"),
   }
-  drop _node, _time, _serial, _records, _lines
+  drop _node, _time, _serial, _own, _records, _lines
   where $record.records.length() > 0
 }
