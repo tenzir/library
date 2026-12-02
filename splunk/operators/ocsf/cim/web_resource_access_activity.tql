@@ -1,5 +1,5 @@
 ---
-description: Splunk CIM Web → OCSF Web Resource Access Activity (6004)
+description: Splunk CIM Web access decision → OCSF Web Resources Activity (6001)
 args:
   named:
     - name: event
@@ -10,25 +10,28 @@ args:
 
 // --- OCSF: classification attributes ----------
 
+// OCSF deprecates Web Resource Access Activity (6004) for Web Resources
+// Activity (6001) with the Security Control profile. A granted or denied
+// access reads the resource; a revoked access or an access error has no
+// matching activity and keeps the CIM action as its name.
 match $event.cim.action? {
   "access_grant" => {
-    $event.ocsf.activity_id = 1
+    $event.ocsf.activity_id = 2
+    $event.ocsf.action_id = 1
+    $event.ocsf.disposition_id = 1
   }
   "access_deny" => {
     $event.ocsf.activity_id = 2
-  }
-  "access_revoke" => {
-    $event.ocsf.activity_id = 3
-  }
-  "access_error" => {
-    $event.ocsf.activity_id = 4
+    $event.ocsf.action_id = 2
+    $event.ocsf.disposition_id = 2
   }
   _ => {
     $event.ocsf.activity_id = 99
+    $event.ocsf.activity_name = $event.cim.action?
   }
 }
 $event.ocsf.category_uid = 6
-$event.ocsf.class_uid = 6004
+$event.ocsf.class_uid = 6001
 splunk::ocsf::cim::helpers::common event=$event
 
 // --- OCSF: web resource attributes ------------
@@ -54,10 +57,19 @@ $event.ocsf.web_resources = [
     url_string: $event.ocsf.http_request.url.url_string?,
   },
 ]
+// The HTTP status code states the outcome, and a denied access failed.
+$event.ocsf.status_id = (
+  1 if $event.ocsf.http_response.code? >= 100 and $event.ocsf.http_response.code? < 400
+  else 2 if $event.ocsf.http_response.code? >= 400 and $event.ocsf.http_response.code? < 600
+  else 0
+)
+if $event.ocsf.action_id? == 2 {
+  $event.ocsf.status_id = 2
+}
 $event.ocsf.src_endpoint = {
   ip: move $event.cim.src_ip?,
 }
-$event.ocsf.metadata.profiles = [...$event.ocsf.metadata.profiles?, "host"]
+$event.ocsf.metadata.profiles = [...$event.ocsf.metadata.profiles?, "host", "security_control"] if $event.ocsf.action_id? != null else [...$event.ocsf.metadata.profiles?, "host"]
 $event.ocsf.actor = {
   app_name: move $event.cim.app?,
   user: {
@@ -67,5 +79,5 @@ $event.ocsf.actor = {
 
 // --- Finalize ---------------------------------
 
-@name = "ocsf.web_resource_access_activity"
+@name = "ocsf.web_resources_activity"
 $event = {...$event.ocsf, unmapped: $event.cim}
