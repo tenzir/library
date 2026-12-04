@@ -3,6 +3,8 @@ title: Operators keep their types on Tenzir 7
 type: bugfix
 authors:
   - zedoraps
+prs:
+  - 288
 created: 2026-12-04T17:05:40.000000Z
 ---
 
