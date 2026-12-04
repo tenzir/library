@@ -28,42 +28,48 @@ $ocsf.initiator_id = 0
 
 $ocsf.traffic.start_time = (
   (move $event.flow_start?) else
-  (move $event.flow_start_nanoseconds?) else
-  (move $event.flow_start_microseconds?) else
-  (move $event.flow_start_milliseconds?) else
-  (move $event.flow_start_seconds?)
+  $event.flow_start_nanoseconds? else
+  $event.flow_start_microseconds? else
+  $event.flow_start_milliseconds? else
+  $event.flow_start_seconds?
 )
+drop $event.flow_start_nanoseconds?, $event.flow_start_microseconds?,
+  $event.flow_start_milliseconds?, $event.flow_start_seconds?
 $ocsf.traffic.end_time = (
   (move $event.flow_end?) else
-  (move $event.flow_end_nanoseconds?) else
-  (move $event.flow_end_microseconds?) else
-  (move $event.flow_end_milliseconds?) else
-  (move $event.flow_end_seconds?)
+  $event.flow_end_nanoseconds? else
+  $event.flow_end_microseconds? else
+  $event.flow_end_milliseconds? else
+  $event.flow_end_seconds?
 )
+drop $event.flow_end_nanoseconds?, $event.flow_end_microseconds?,
+  $event.flow_end_milliseconds?, $event.flow_end_seconds?
 
 // Account for the 32-bit exporter uptime counter wrapping every 49.7 days.
 $ocsf.traffic.start_time = $ocsf.traffic.start_time else (
   $event.netflow.export_time? - (
     $event.netflow.sys_uptime? -
-      (move $event.flow_start_sys_up_time?).milliseconds()
+      $event.flow_start_sys_up_time?.milliseconds()
     if $event.netflow.sys_uptime? >=
        $event.flow_start_sys_up_time?.milliseconds()
     else $sys_uptime_period -
-         (move $event.flow_start_sys_up_time?).milliseconds() +
+         $event.flow_start_sys_up_time?.milliseconds() +
          $event.netflow.sys_uptime?
   )
 )
+drop $event.flow_start_sys_up_time?
 $ocsf.traffic.end_time = $ocsf.traffic.end_time else (
   $event.netflow.export_time? - (
     $event.netflow.sys_uptime? -
-      (move $event.flow_end_sys_up_time?).milliseconds()
+      $event.flow_end_sys_up_time?.milliseconds()
     if $event.netflow.sys_uptime? >=
        $event.flow_end_sys_up_time?.milliseconds()
     else $sys_uptime_period -
-         (move $event.flow_end_sys_up_time?).milliseconds() +
+         $event.flow_end_sys_up_time?.milliseconds() +
          $event.netflow.sys_uptime?
   )
 )
+drop $event.flow_end_sys_up_time?
 
 $ocsf.time = $ocsf.traffic.start_time else
                    $ocsf.traffic.end_time else
@@ -76,10 +82,10 @@ $ocsf.traffic.timespan.duration = count_milliseconds(
 
 $ocsf.src_endpoint = {
   ip: (
-    (move $event.source_ipv6_address?)
+    $event.source_ipv6_address?
     if $event.ip_version? == 6
-  ) else (move $event.source_ipv4_address?) else
-         (move $event.source_ipv6_address?),
+  ) else $event.source_ipv4_address? else
+         $event.source_ipv6_address?,
   port: move $event.source_transport_port?,
   interface_uid: (move $event.ingress_interface?).string(),
   vlan_uid: (move $event.dot1q_vlan_id?).string(),
@@ -89,20 +95,22 @@ $ocsf.src_endpoint = {
   },
   proxy_endpoint: {
     ip: (
-      (move $event.post_nat_source_ipv6_address?)
+      $event.post_nat_source_ipv6_address?
       if $event.ip_version? == 6
-    ) else (move $event.post_nat_source_ipv4_address?) else
-           (move $event.post_nat_source_ipv6_address?),
+    ) else $event.post_nat_source_ipv4_address? else
+           $event.post_nat_source_ipv6_address?,
     port: move $event.post_napt_source_transport_port?,
   },
 }
+drop $event.source_ipv4_address?, $event.source_ipv6_address?,
+  $event.post_nat_source_ipv4_address?, $event.post_nat_source_ipv6_address?
 
 $ocsf.dst_endpoint = {
   ip: (
-    (move $event.destination_ipv6_address?)
+    $event.destination_ipv6_address?
     if $event.ip_version? == 6
-  ) else (move $event.destination_ipv4_address?) else
-         (move $event.destination_ipv6_address?),
+  ) else $event.destination_ipv4_address? else
+         $event.destination_ipv6_address?,
   port: move $event.destination_transport_port?,
   interface_uid: (move $event.egress_interface?).string(),
   vlan_uid: (move $event.post_dot1q_vlan_id?).string(),
@@ -112,13 +120,16 @@ $ocsf.dst_endpoint = {
   },
   proxy_endpoint: {
     ip: (
-      (move $event.post_nat_destination_ipv6_address?)
+      $event.post_nat_destination_ipv6_address?
       if $event.ip_version? == 6
-    ) else (move $event.post_nat_destination_ipv4_address?) else
-           (move $event.post_nat_destination_ipv6_address?),
+    ) else $event.post_nat_destination_ipv4_address? else
+           $event.post_nat_destination_ipv6_address?,
     port: move $event.post_napt_destination_transport_port?,
   },
 }
+drop $event.destination_ipv4_address?, $event.destination_ipv6_address?,
+  $event.post_nat_destination_ipv4_address?,
+  $event.post_nat_destination_ipv6_address?
 
 // IPFIX `flow_direction` is relative to the observation point, whereas OCSF
 // direction is relative to the monitored network boundary. Preserve the source
@@ -130,7 +141,7 @@ $ocsf.connection_info = {
   uid: (move $event.flow_id?).string(),
 }
 $ocsf.connection_info.protocol_ver_id = (
-  (move $event.ip_version?).int()
+  $event.ip_version?.int()
   if $event.ip_version? in [4, 6]
   else 6 if $ocsf.src_endpoint.ip?.is_v6() or
             $ocsf.dst_endpoint.ip?.is_v6()
@@ -138,15 +149,18 @@ $ocsf.connection_info.protocol_ver_id = (
             $ocsf.dst_endpoint.ip? != null
   else 0
 )
+drop $event.ip_version?
 // A NetFlow or IPFIX flow record is unidirectional: its counters describe
 // packets flowing from the record's source to its destination. Biflow
 // exporters instead report both directions with the initiator and responder
 // elements from RFC 5103.
 $ocsf.traffic.bytes_out = (move $event.initiator_octets?) else
-                                (move $event.octet_delta_count?)
+                                $event.octet_delta_count?
+drop $event.octet_delta_count?
 $ocsf.traffic.bytes_in = move $event.responder_octets?
 $ocsf.traffic.packets_out = (move $event.initiator_packets?) else
-                                  (move $event.packet_delta_count?)
+                                  $event.packet_delta_count?
+drop $event.packet_delta_count?
 $ocsf.traffic.packets_in = move $event.responder_packets?
 $ocsf.traffic.bytes = (
   $ocsf.traffic.bytes_out + $ocsf.traffic.bytes_in

@@ -21,27 +21,32 @@ $ocsf.status_id = 2  // Failure
 $ocsf.severity_id = 3  // Medium — Windows Event Log Level 2 (Error)
 // Windows 10 and later name the event data; earlier versions write the same
 // values positionally (`param1` … `param13`).
-$ocsf.status_code = move $windows.EventData.ExceptionCode? else move $windows.EventData.param7?
+$ocsf.status_code = move $windows.EventData.ExceptionCode? else $windows.EventData.param7?
+drop $windows.EventData.param7?
 
 $ocsf.process = {
   // Windows writes the process ID in hexadecimal, with a `0x` prefix in named
   // event data and without one in positional event data.
-  pid: int(move $windows.EventData.ProcessId? else move $windows.EventData.param9?, base=16),
-  path: move $windows.EventData.AppPath? else move $windows.EventData.param11?,
+  pid: int(move $windows.EventData.ProcessId? else $windows.EventData.param9?, base=16),
+  path: move $windows.EventData.AppPath? else $windows.EventData.param11?,
 }
-$ocsf.process.name = $ocsf.process.path?.split("\\")[-1]? else move $windows.EventData.AppName? else move $windows.EventData.param1?
+drop $windows.EventData.param9?, $windows.EventData.param11?
+$ocsf.process.name = $ocsf.process.path?.split("\\")[-1]? else $windows.EventData.AppName? else $windows.EventData.param1?
+drop $windows.EventData.AppName?, $windows.EventData.param1?
 if $ocsf.process.name? != null {
   $ocsf.process.file = {
     name: $ocsf.process.name,
     path: $ocsf.process.path,
     type_id: 8,
-    version: move $windows.EventData.AppVersion? else move $windows.EventData.param2?,
+    version: move $windows.EventData.AppVersion? else $windows.EventData.param2?,
   }
+  drop $windows.EventData.param2?
 }
 // Hexadecimal FILETIME: 100 ns ticks since 1601-01-01.
 $ocsf.process.created_time = from_epoch(
-  (int(move $windows.EventData.ProcessCreationTime? else move $windows.EventData.param10?, base=16) - 116444736000000000) * 100ns,
+  (int(move $windows.EventData.ProcessCreationTime? else $windows.EventData.param10?, base=16) - 116444736000000000) * 100ns,
 )
+drop $windows.EventData.param10?
 // An unhandled exception in its own code terminated the process, so the
 // faulting process is also the actor.
 $ocsf.actor = {process: $ocsf.process}
@@ -50,13 +55,14 @@ $ocsf.actor = {process: $ocsf.process}
 // does not say how the module was loaded.
 $ocsf.module = {
   file: {
-    name: move $windows.EventData.ModuleName? else move $windows.EventData.param4?,
-    path: move $windows.EventData.ModulePath? else move $windows.EventData.param12?,
-    version: move $windows.EventData.ModuleVersion? else move $windows.EventData.param5?,
+    name: move $windows.EventData.ModuleName? else $windows.EventData.param4?,
+    path: move $windows.EventData.ModulePath? else $windows.EventData.param12?,
+    version: move $windows.EventData.ModuleVersion? else $windows.EventData.param5?,
     type_id: 8,
   },
   load_type_id: 0,  // Unknown
 }
+drop $windows.EventData.param4?, $windows.EventData.param12?, $windows.EventData.param5?
 // AppTimeStamp/ModuleTimeStamp (param3/param6) are PE link timestamps, not
 // process or module load times. FaultingOffset/IntegratorReportId
 // (param8/param13) are the fault offset and the WER report ID.
