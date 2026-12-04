@@ -17,7 +17,7 @@ source.write_text("".join(json.dumps(record) + "\n" for record in objects))
 reference = root / "reference.yaml"
 target = root / "recovered.yaml"
 expected = executor.run(f'''
-from_file "{source}" {{ read_ndjson }}
+from_file "{source}" {{ read_ndjson infer_types=true }}
 truepattern::sigma::update_rules path="{reference}"
 select id, modified, name
 ''')

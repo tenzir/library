@@ -55,7 +55,7 @@ for label, records, warning in (
 ):
     source.write_text("".join(json.dumps(record) + "\n" for record in records))
     target.write_text(seed)
-    result = update(f'from_file "{source}" {{ read_ndjson }}')
+    result = update(f'from_file "{source}" {{ read_ndjson infer_types=true }}')
     assert result.returncode == 0, result.stderr.decode()
     assert bool(result.stderr) == warning, result.stderr.decode()
     assert not result.stdout, result.stdout.decode()

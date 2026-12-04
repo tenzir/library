@@ -143,7 +143,7 @@ enriched findings to NDJSON files:
 
 ```tql
 from_file "/var/log/ocsf/events.ndjson" {
-  read_ndjson
+  read_ndjson infer_types=true
 }
 sigma path="/var/lib/tenzir/truepattern/sigma.yaml"
 truepattern::enrich
@@ -156,7 +156,7 @@ Run the rule update first to populate the rule files and catalog. Adapt the
 example paths to files accessible to the executing deployment, with readable inputs
 and writable output directories. These file-based detection examples process
 an export once. To process new OCSF exports continuously, use
-`from_file "/var/log/ocsf/*.ndjson", watch=10s` with the same `read_ndjson`
+`from_file "/var/log/ocsf/*.ndjson", watch=10s` with the same `read_ndjson infer_types=true`
 subpipeline. This watches for new files; it does not tail an appended file.
 Keep `sigma` and `truepattern::enrich` between your source and destination.
 The `{uuid}` filenames keep separate runs and rotated files from overwriting
@@ -188,7 +188,7 @@ rules use for the event provider:
 from_file "/var/log/windows/events.xml" {
   read_delimited "</Event>\n", include_separator=true
 }
-this = data.parse_winlog()
+this = data.parse_winlog(infer_types=true)
 where System.Channel? == "Security"
 where System.Provider.Name? == "Microsoft-Windows-Security-Auditing"
 this = {...System, Provider_Name: System.Provider.Name?, ...EventData}

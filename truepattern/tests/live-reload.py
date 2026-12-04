@@ -30,7 +30,7 @@ with TemporaryDirectory(prefix="truepattern-live-reload-") as directory:
     target.write_text(rule)
     control.write_text(rule.replace(rule_id, control_id).replace("whoami", "control"))
     pipeline = f'''
-from_stdin {{ read_ndjson }}
+from_stdin {{ read_ndjson infer_types=true }}
 sigma path=["{target}", "{control}"], refresh_interval=100ms
 select phase=evidences[0].data.phase,
        sequence=evidences[0].data.sequence,
@@ -82,7 +82,7 @@ to_stdout {{ write_ndjson }}
                 "pattern": rule.replace("product: windows", "product: linux"),
             }) + "\n")
             result = executor.run(f'''
-from_file "{source}" {{ read_ndjson }}
+from_file "{source}" {{ read_ndjson infer_types=true }}
 truepattern::sigma::update_rules path="{target}", product="windows"
 ''')
             assert result.returncode == 0, result.stderr.decode()
@@ -112,7 +112,7 @@ truepattern::sigma::update_rules path="{target}", product="windows"
                 "external_references": None,
             }) + "\n")
             result = executor.run(f'''
-from_file "{source}" {{ read_ndjson }}
+from_file "{source}" {{ read_ndjson infer_types=true }}
 truepattern::sigma::update_rules path="{target}", product="windows"
 ''')
             assert result.returncode == 0, result.stderr.decode()
