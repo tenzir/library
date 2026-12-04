@@ -92,7 +92,7 @@ the built-in operators, which stream:
 
 ```tql
 from_file "/recordings/eve.json" {
-  read_suricata
+  read_suricata infer_types=true
 }
 reorder on=timestamp, tolerance=1min
 timeshift timestamp, start=now()

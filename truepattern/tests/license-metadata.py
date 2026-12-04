@@ -76,7 +76,7 @@ with TemporaryDirectory(prefix="truepattern-license-metadata-") as directory:
     source.write_text("".join(json.dumps(record) + "\n" for record in records))
     for selector in ("", ', product="windows"', ', logsource={product: "windows", service: "security"}'):
         result = executor.run(
-            f'from_file "{source}" {{ read_ndjson }}\n'
+            f'from_file "{source}" {{ read_ndjson infer_types=true }}\n'
             f'truepattern::sigma::update_rules path="{target}"{selector}\n'
             "select id, pattern\nwrite_ndjson"
         )
@@ -114,7 +114,7 @@ with TemporaryDirectory(prefix="truepattern-license-metadata-") as directory:
     missing = [{key: value for key, value in record.items() if key != "external_references"} for record in expected]
     source.write_text("".join(json.dumps(record) + "\n" for record in missing))
     result = executor.run(
-        f'from_file "{source}" {{ read_ndjson }}\n'
+        f'from_file "{source}" {{ read_ndjson infer_types=true }}\n'
         f'truepattern::sigma::update_rules path="{target}"\n'
         "select id\nwrite_ndjson"
     )
@@ -128,7 +128,7 @@ with TemporaryDirectory(prefix="truepattern-license-metadata-") as directory:
     multiple = expected[0] | {"pattern": expected[0]["pattern"] + "title: Another document\n"}
     source.write_text(json.dumps(multiple) + "\n")
     result = executor.run(
-        f'from_file "{source}" {{ read_ndjson }}\n'
+        f'from_file "{source}" {{ read_ndjson infer_types=true }}\n'
         f'truepattern::sigma::update_rules path="{target}"'
     )
     assert result.returncode == 0, result.stderr.decode()

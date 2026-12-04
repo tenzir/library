@@ -54,25 +54,28 @@ $ocsf.application = {
   desc: move $windows.EventData.FileDescription?,
   version: move $windows.EventData.FileVersion?,
   // OCSF requires a name in a product object.
-  product: {name: move $windows.EventData.ProductName} if $windows.EventData.ProductName? != null else null,
+  product: {name: $windows.EventData.ProductName} if $windows.EventData.ProductName? != null else null,
   data: {
-    file_path: move $windows.EventData.FileNameBuffer? else move $windows.EventData["File Name"]?,
+    file_path: move $windows.EventData.FileNameBuffer? else $windows.EventData["File Name"]?,
     requested_policy: move $windows.EventData.RequestedPolicy?,
     validated_policy: move $windows.EventData.ValidatedPolicy?,
     requested_signing_level: (
       move $windows.EventData.RequestedSigningLevel?
-        else move $windows.EventData["Requested Signing Level"]?
+        else $windows.EventData["Requested Signing Level"]?
     ).int(),
     validated_signing_level: (
       move $windows.EventData.ValidatedSigningLevel?
-        else move $windows.EventData["Validated Signing Level"]?
+        else $windows.EventData["Validated Signing Level"]?
     ).int(),
   },
 }
+drop $windows.EventData.ProductName?, $windows.EventData["File Name"]?,
+  $windows.EventData["Requested Signing Level"]?,
+  $windows.EventData["Validated Signing Level"]?
 // Events without an App Control policy decision, such as unsigned image loads
 // (3001/3037), name no policy, and an empty policy object would violate OCSF.
-// This stays a statement: a `move` in an untaken inline `if … else` branch
-// still consumes its field, which would drop a lone PolicyHash from unmapped.
+// This stays a statement: an inline `if … else` would have to drop its fields
+// unconditionally, which would drop a lone PolicyHash from unmapped.
 if ($windows.EventData.PolicyName? else $windows.EventData.PolicyGUID?) != null {
   $ocsf.policy = {
     name: move $windows.EventData.PolicyName?,
@@ -95,10 +98,11 @@ if (
     process: {
       pid: move $windows.System.Execution.ProcessID,
       ptid: move $windows.System.Execution.ThreadID?,
-      path: move $windows.EventData.ProcessNameBuffer? else move $windows.EventData["Process Name"]?,
+      path: move $windows.EventData.ProcessNameBuffer? else $windows.EventData["Process Name"]?,
       file: {type_id: 8},
     },
   }
+  drop $windows.EventData["Process Name"]?
   $ocsf.actor.process.name = $ocsf.actor.process.path.split("\\")[-1]
   $ocsf.actor.process.file.name = $ocsf.actor.process.name
   $ocsf.actor.process.file.path = $ocsf.actor.process.path
