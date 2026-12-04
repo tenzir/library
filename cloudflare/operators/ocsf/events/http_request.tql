@@ -49,20 +49,28 @@ $ocsf.http_cookies = $cloudflare.Cookies?.keys().map(name => {
 drop $cloudflare.RequestHeaders?, $cloudflare.Cookies?
 
 // OCSF requires a response to have a status code.
-$ocsf.http_response = {
-  ...$ocsf.http_response,
-  content_type: $cloudflare.EdgeResponseContentType?,
-  length: $cloudflare.EdgeResponseBytes?,
-  body_length: $cloudflare.EdgeResponseBodyBytes?,
-  latency: $cloudflare.EdgeTimeToFirstByteMs?,
-  http_headers: $cloudflare.ResponseHeaders?.keys().map(name => {
-    name: name,
-    value: $cloudflare.ResponseHeaders[name],
-  }),
-} if $ocsf.http_response != null
-drop $cloudflare.EdgeResponseContentType?, $cloudflare.EdgeResponseBytes?,
-  $cloudflare.EdgeResponseBodyBytes?, $cloudflare.EdgeTimeToFirstByteMs?,
-  $cloudflare.ResponseHeaders?
+if $ocsf.http_response != null {
+  $ocsf.http_response = {
+    ...$ocsf.http_response,
+    content_type: move $cloudflare.EdgeResponseContentType?,
+    length: move $cloudflare.EdgeResponseBytes?,
+    body_length: move $cloudflare.EdgeResponseBodyBytes?,
+    latency: move $cloudflare.EdgeTimeToFirstByteMs?,
+    http_headers: $cloudflare.ResponseHeaders?.keys().map(name => {
+      name: name,
+      value: $cloudflare.ResponseHeaders[name],
+    }),
+  }
+  drop $cloudflare.ResponseHeaders?
+} else if (
+  $cloudflare.EdgeResponseContentType? == null
+  and $cloudflare.EdgeResponseBytes? == null
+  and $cloudflare.EdgeResponseBodyBytes? == null
+  and $cloudflare.EdgeTimeToFirstByteMs? == null
+) {
+  drop $cloudflare.EdgeResponseContentType?, $cloudflare.EdgeResponseBytes?,
+    $cloudflare.EdgeResponseBodyBytes?, $cloudflare.EdgeTimeToFirstByteMs?
+}
 
 // Bytes in flow from the destination to the source, bytes out the reverse.
 $ocsf.traffic = {
@@ -77,12 +85,26 @@ $ocsf.traffic = {
 // value.
 replace $cloudflare.ClientSSLProtocol?, $cloudflare.OriginSSLProtocol?, what="unknown", with=null
 replace $cloudflare.ClientSSLProtocol?, $cloudflare.OriginSSLProtocol?, what="UNK", with=null
-$ocsf.tls = {
-  version: $cloudflare.ClientSSLProtocol?,
-  cipher: $cloudflare.ClientSSLCipher?,
-  ja3_hash: {algorithm_id: 1, value: $cloudflare.JA3Hash?} if $cloudflare.JA3Hash? != null,
-} if $cloudflare.ClientSSLProtocol? not in [null, "none"]
-drop $cloudflare.ClientSSLProtocol?, $cloudflare.ClientSSLCipher?, $cloudflare.JA3Hash?
+if $cloudflare.ClientSSLProtocol? not in [null, "none"] {
+  $ocsf.tls = {
+    version: move $cloudflare.ClientSSLProtocol,
+    cipher: move $cloudflare.ClientSSLCipher?,
+    ja3_hash: null,
+  }
+  if $cloudflare.JA3Hash? != null {
+    $ocsf.tls.ja3_hash = {algorithm_id: 1, value: move $cloudflare.JA3Hash}
+  } else {
+    drop $cloudflare.JA3Hash?
+  }
+} else {
+  $ocsf.tls = null
+  if $cloudflare.ClientSSLProtocol? == null and $cloudflare.ClientSSLCipher? == null {
+    drop $cloudflare.ClientSSLProtocol?, $cloudflare.ClientSSLCipher?
+  }
+  if $cloudflare.JA3Hash? == null {
+    drop $cloudflare.JA3Hash?
+  }
+}
 $ocsf.ja4_fingerprint_list = [{type_id: 1, value: $cloudflare.JA4?}] if $cloudflare.JA4? != null
 drop $cloudflare.JA4?
 
@@ -90,15 +112,22 @@ drop $cloudflare.JA4?
 
 $ocsf.dst_endpoint = {ip: ip($cloudflare.OriginIP?)} if $cloudflare.OriginIP? != null
 drop $cloudflare.OriginIP?
-$ocsf.proxy_http_response = {
-  ...$ocsf.proxy_http_response,
-  latency: $cloudflare.OriginResponseDurationMs?,
-} if $ocsf.proxy_http_response != null
-drop $cloudflare.OriginResponseDurationMs?
-$ocsf.proxy_tls = {
-  version: $cloudflare.OriginSSLProtocol?,
-} if $cloudflare.OriginSSLProtocol? not in [null, "none"]
-drop $cloudflare.OriginSSLProtocol?
+if $ocsf.proxy_http_response != null {
+  $ocsf.proxy_http_response = {
+    ...$ocsf.proxy_http_response,
+    latency: move $cloudflare.OriginResponseDurationMs?,
+  }
+} else if $cloudflare.OriginResponseDurationMs? == null {
+  drop $cloudflare.OriginResponseDurationMs?
+}
+if $cloudflare.OriginSSLProtocol? not in [null, "none"] {
+  $ocsf.proxy_tls = {version: move $cloudflare.OriginSSLProtocol}
+} else {
+  $ocsf.proxy_tls = null
+  if $cloudflare.OriginSSLProtocol? == null {
+    drop $cloudflare.OriginSSLProtocol?
+  }
+}
 
 // --- OCSF: security control profile -----------
 

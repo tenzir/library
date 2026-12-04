@@ -55,16 +55,24 @@ $ocsf.status_id = cloudflare::$audit_status_ids[move $cloudflare.ActionResult?]?
 // Cloudflare service acting on behalf of a user that the log does not name.
 // Some records name no actor at all. Without a user, Cloudflare is the actor
 // and, without an IP address, also the source endpoint.
-$ocsf.actor = {
-  app_name: "Cloudflare" if $cloudflare.ActorID? == null and $cloudflare.ActorEmail? == null,
-  user: {
-    uid: $cloudflare.ActorID?,
-    email_addr: $cloudflare.ActorEmail?,
-    type_id: cloudflare::$actor_type_ids[$cloudflare.ActorType?]? else 99,
-    type: $cloudflare.ActorType?,
-  } if $cloudflare.ActorID? != null or $cloudflare.ActorEmail? != null,
+if $cloudflare.ActorID? != null or $cloudflare.ActorEmail? != null {
+  $ocsf.actor = {
+    app_name: null,
+    user: {
+      uid: move $cloudflare.ActorID?,
+      email_addr: move $cloudflare.ActorEmail?,
+      type_id: cloudflare::$actor_type_ids[$cloudflare.ActorType?]? else 99,
+      type: move $cloudflare.ActorType?,
+    },
+  }
+} else {
+  $ocsf.actor = {app_name: "Cloudflare", user: null}
+  // Without a user, the actor type stays.
+  drop $cloudflare.ActorID?, $cloudflare.ActorEmail?
+  if $cloudflare.ActorType? == null {
+    drop $cloudflare.ActorType?
+  }
 }
-drop $cloudflare.ActorID?, $cloudflare.ActorEmail?, $cloudflare.ActorType?
 $ocsf.src_endpoint = {
   name: $ocsf.actor.app_name,
   ip: ip(move $cloudflare.ActorIPAddress?),
@@ -91,8 +99,14 @@ $ocsf.api = {
     type: $cloudflare.ActorContext? if $cloudflare.ActorContext? not in ["api_token", "api_key"],
   } if $cloudflare.ActorTokenDetails? != null,
 }
-drop $cloudflare.ActionType?, $cloudflare.ResourceRequest?,
-  $cloudflare.ActorTokenDetails?.id?, $cloudflare.ActorTokenDetails?.name?
+// `ActionType` also sets the activity, so it leaves the source record even
+// when the description names the operation.
+drop $cloudflare.ActionDescription?, $cloudflare.ActionType?,
+  $cloudflare.ResourceProduct?, $cloudflare.ResourceResponse?,
+  $cloudflare.ActorTokenDetails.id?, $cloudflare.ActorTokenDetails.name?
+if $cloudflare.Raw?.cf_ray_id? != null or $cloudflare.ResourceRequest? == null {
+  drop $cloudflare.ResourceRequest?
+}
 
 // The request URI carries the path and the query string. OCSF requires a
 // response to have a status code.

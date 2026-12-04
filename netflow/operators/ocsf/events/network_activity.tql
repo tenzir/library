@@ -70,24 +70,30 @@ if $event.firewall_event? == 3 {
 
 // --- OCSF: occurrence attributes --------------
 
-$ocsf.traffic.start_time = (
-  (move $event.flow_start?) else
-  $event.flow_start_nanoseconds? else
-  $event.flow_start_microseconds? else
-  $event.flow_start_milliseconds? else
-  $event.flow_start_seconds?
-)
-drop $event.flow_start_nanoseconds?, $event.flow_start_microseconds?,
-  $event.flow_start_milliseconds?, $event.flow_start_seconds?
-$ocsf.traffic.end_time = (
-  (move $event.flow_end?) else
-  $event.flow_end_nanoseconds? else
-  $event.flow_end_microseconds? else
-  $event.flow_end_milliseconds? else
-  $event.flow_end_seconds?
-)
-drop $event.flow_end_nanoseconds?, $event.flow_end_microseconds?,
-  $event.flow_end_milliseconds?, $event.flow_end_seconds?
+// The most precise time wins; coarser ones stay in `unmapped`.
+if $event.flow_start? != null {
+  $ocsf.traffic.start_time = move $event.flow_start
+} else if $event.flow_start_nanoseconds? != null {
+  $ocsf.traffic.start_time = move $event.flow_start_nanoseconds
+} else if $event.flow_start_microseconds? != null {
+  $ocsf.traffic.start_time = move $event.flow_start_microseconds
+} else if $event.flow_start_milliseconds? != null {
+  $ocsf.traffic.start_time = move $event.flow_start_milliseconds
+} else {
+  $ocsf.traffic.start_time = move $event.flow_start_seconds?
+}
+// The most precise time wins; coarser ones stay in `unmapped`.
+if $event.flow_end? != null {
+  $ocsf.traffic.end_time = move $event.flow_end
+} else if $event.flow_end_nanoseconds? != null {
+  $ocsf.traffic.end_time = move $event.flow_end_nanoseconds
+} else if $event.flow_end_microseconds? != null {
+  $ocsf.traffic.end_time = move $event.flow_end_microseconds
+} else if $event.flow_end_milliseconds? != null {
+  $ocsf.traffic.end_time = move $event.flow_end_milliseconds
+} else {
+  $ocsf.traffic.end_time = move $event.flow_end_seconds?
+}
 
 // Without an uptime anchor, both uptime offsets still share one clock.
 $ocsf.traffic.timespan.duration = (
@@ -140,8 +146,6 @@ $ocsf.src_endpoint = {
     port: move $event.post_napt_source_transport_port?,
   },
 }
-drop $event.source_ipv4_address?, $event.source_ipv6_address?,
-  $event.post_nat_source_ipv4_address?, $event.post_nat_source_ipv6_address?
 
 $ocsf.dst_endpoint = {
   ip: (
@@ -159,9 +163,39 @@ $ocsf.dst_endpoint = {
     port: move $event.post_napt_destination_transport_port?,
   },
 }
-drop $event.destination_ipv4_address?, $event.destination_ipv6_address?,
-  $event.post_nat_destination_ipv4_address?,
-  $event.post_nat_destination_ipv6_address?
+// The address of the other family stays in `unmapped`.
+if (
+  ($event.ip_version? == 6 and $event.source_ipv6_address? != null)
+  or $event.source_ipv4_address? == null
+) {
+  drop $event.source_ipv6_address?
+} else {
+  drop $event.source_ipv4_address
+}
+if (
+  ($event.ip_version? == 6 and $event.post_nat_source_ipv6_address? != null)
+  or $event.post_nat_source_ipv4_address? == null
+) {
+  drop $event.post_nat_source_ipv6_address?
+} else {
+  drop $event.post_nat_source_ipv4_address
+}
+if (
+  ($event.ip_version? == 6 and $event.destination_ipv6_address? != null)
+  or $event.destination_ipv4_address? == null
+) {
+  drop $event.destination_ipv6_address?
+} else {
+  drop $event.destination_ipv4_address
+}
+if (
+  ($event.ip_version? == 6 and $event.post_nat_destination_ipv6_address? != null)
+  or $event.post_nat_destination_ipv4_address? == null
+) {
+  drop $event.post_nat_destination_ipv6_address?
+} else {
+  drop $event.post_nat_destination_ipv4_address
+}
 
 // ICMP and ICMPv6 flows carry the message type and code in the destination
 // port, so their port elements stay in `unmapped`.
@@ -213,23 +247,35 @@ $ocsf.connection_info.protocol_ver_id = (
             $ocsf.dst_endpoint.ip? != null
   else 0
 )
-drop $event.ip_version?
+if $event.ip_version? in [4, 6] {
+  drop $event.ip_version
+}
+
 // A NetFlow or IPFIX flow record is unidirectional: its counters describe
 // packets flowing from the record's source to its destination. Biflow
 // exporters instead report both directions with the initiator and responder
 // elements from RFC 5103.
-$ocsf.traffic.bytes_out = $event.initiator_octets? else
-                                $event.octet_delta_count?
-$ocsf.traffic.bytes_in = $event.responder_octets? else
-                               $event.reverse_octet_delta_count?
-$ocsf.traffic.packets_out = $event.initiator_packets? else
-                                  $event.packet_delta_count?
-$ocsf.traffic.packets_in = $event.responder_packets? else
-                                 $event.reverse_packet_delta_count?
-drop $event.initiator_octets?, $event.octet_delta_count?,
-  $event.responder_octets?, $event.reverse_octet_delta_count?,
-  $event.initiator_packets?, $event.packet_delta_count?,
-  $event.responder_packets?, $event.reverse_packet_delta_count?
+// The unused counter of a direction stays in `unmapped`.
+if $event.initiator_octets? != null {
+  $ocsf.traffic.bytes_out = move $event.initiator_octets
+} else {
+  $ocsf.traffic.bytes_out = move $event.octet_delta_count?
+}
+if $event.responder_octets? != null {
+  $ocsf.traffic.bytes_in = move $event.responder_octets
+} else {
+  $ocsf.traffic.bytes_in = move $event.reverse_octet_delta_count?
+}
+if $event.initiator_packets? != null {
+  $ocsf.traffic.packets_out = move $event.initiator_packets
+} else {
+  $ocsf.traffic.packets_out = move $event.packet_delta_count?
+}
+if $event.responder_packets? != null {
+  $ocsf.traffic.packets_in = move $event.responder_packets
+} else {
+  $ocsf.traffic.packets_in = move $event.reverse_packet_delta_count?
+}
 $ocsf.traffic.bytes = (
   $ocsf.traffic.bytes_out + $ocsf.traffic.bytes_in
 ) else $ocsf.traffic.bytes_out else $ocsf.traffic.bytes_in
