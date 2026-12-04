@@ -19,13 +19,18 @@ $ocsf.activity_id = 1
 kunai::ocsf::process $kunai, $ocsf.actor.process
 // Kunai names the program by its kernel symbol when the loader gave it no name.
 $ocsf.driver.file = {
-  name: (move $kunai.data.name) else $kunai.data.ksym,
+  name: $kunai.data.name else $kunai.data.ksym,
   type_id: 99,
   type: "eBPF Program",
   // Kunai reports a size of zero when the kernel provided no program hashes.
   size: $kunai.data.bpf_prog.size if $kunai.data.bpf_prog.size != 0,
 }
-drop $kunai.data.ksym
+// The kernel symbol stays in `unmapped` when the program has a name.
+if $kunai.data.name != null {
+  drop $kunai.data.name
+} else {
+  drop $kunai.data.name, $kunai.data.ksym
+}
 kunai::ocsf::hashes $kunai.data.bpf_prog, $ocsf.driver.file.hashes
 drop $kunai.data.bpf_prog
 $ocsf.status_id = 1 if (move $kunai.data.loaded) else 2
