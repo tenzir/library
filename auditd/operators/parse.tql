@@ -66,18 +66,18 @@ let $families = {
 // stream and give up the order of the records, which `auditd::assemble`
 // relies on.
 // Forwarders can add leading whitespace.
-$record = $line.trim_start().split("\x1d")[0].parse_grok($envelope, raw=true)
+$record = $line.trim_start().split("\x1d")[0].parse_grok($envelope)
 // A line that is not a record warns, through the strict envelope pattern,
 // instead of becoming an empty event without notice.
-$record._unparsed = $line.parse_grok(r"^(?:node=\S+ )?type=\S+ msg=audit\(\d+\.\d+:\d+\):.*$", raw=true) if $record.type == null and $line.trim() != "" else null
+$record._unparsed = $line.parse_grok(r"^(?:node=\S+ )?type=\S+ msg=audit\(\d+\.\d+:\d+\):.*$") if $record.type == null and $line.trim() != "" else null
 $record._enriched = $line.split("\x1d")[1]?
 // An SELinux AVC record starts with the decision and the permissions.
-$record._avc = $record.body.parse_grok(r"^avc:\s+(?<seresult>\S+)\s+\{\s*(?<seperms>.*?)\s*\}\s+for\s+(?<rest>.*)$", raw=true) if $record.body.starts_with("avc:") else null
+$record._avc = $record.body.parse_grok(r"^avc:\s+(?<seresult>\S+)\s+\{\s*(?<seperms>.*?)\s*\}\s+for\s+(?<rest>.*)$") if $record.body.starts_with("avc:") else null
 // Records of kernel subsystems such as NetLabel lead with the subsystem name.
 $record.body = ($record._avc.rest? else $record.body).replace_regex(r"^[a-z]+:\s+", "").replace_regex($encoded, "\\1\\2=\x01\\3")
 $record.body = $record.body.replace_regex($arguments, "\\1\\2=\x01\\3") if $record.type == "EXECVE" else $record.body
 // Only records with marked values need the decoding pass over their fields.
-$record.fields = $record.body.parse_kv(field_split=r"\s+", raw=true)
+$record.fields = $record.body.parse_kv(field_split=r"\s+")
 $record.fields = collect_record(entries($record.fields).map(e => [
   e.key,
   (e.value if not e.value.starts_with("\x01")
@@ -87,8 +87,8 @@ $record.fields = collect_record(entries($record.fields).map(e => [
 // Userspace records nest their own key-value pairs, or JSON for trusted
 // applications, in a quoted `msg` field.
 $record._msg = $record.fields.msg?
-$record._json = $record._msg.parse_json(raw=true) if $record._msg.starts_with("{") else null
-$record._kv = $record._msg.parse_kv(field_split=r"\s+", raw=true) if $record._msg != null and not $record._msg.starts_with("{") else null
+$record._json = $record._msg.parse_json() if $record._msg.starts_with("{") else null
+$record._kv = $record._msg.parse_kv(field_split=r"\s+") if $record._msg != null and not $record._msg.starts_with("{") else null
 $record._kv = collect_record(entries($record._kv).map(e => [
   e.key,
   (e.value if not e.value?.starts_with("\x01")
@@ -144,7 +144,7 @@ $record = {
     ),
   }),
   enriched: drop_null_fields({
-    ...$record._en.parse_kv(field_split=r"\s+", raw=true),
-    SADDR: $record._sa.parse_kv(field_split=r"\s+", raw=true),
+    ...$record._en.parse_kv(field_split=r"\s+"),
+    SADDR: $record._sa.parse_kv(field_split=r"\s+"),
   }) if $record._enriched != null else null,
 } if $record.type != null else null
