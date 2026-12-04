@@ -65,9 +65,18 @@ $ocsf.application = {
     ).int(),
   },
 }
-drop $windows.EventData.ProductName?, $windows.EventData["File Name"]?,
-  $windows.EventData["Requested Signing Level"]?,
-  $windows.EventData["Validated Signing Level"]?
+drop $windows.EventData.ProductName?
+// A field with spaces in its name stays in unmapped unless the mapping took
+// it, it repeats the mapped value, or it is null.
+if $windows.EventData["File Name"]? in [null, $ocsf.application.data.file_path] {
+  drop $windows.EventData["File Name"]?
+}
+if $windows.EventData["Requested Signing Level"]? == null or $windows.EventData["Requested Signing Level"]?.int() == $ocsf.application.data.requested_signing_level {
+  drop $windows.EventData["Requested Signing Level"]?
+}
+if $windows.EventData["Validated Signing Level"]? == null or $windows.EventData["Validated Signing Level"]?.int() == $ocsf.application.data.validated_signing_level {
+  drop $windows.EventData["Validated Signing Level"]?
+}
 // Events without an App Control policy decision, such as unsigned image loads
 // (3001/3037), name no policy, and an empty policy object would violate OCSF.
 // This stays a statement: an inline `if … else` would have to drop its fields
@@ -98,11 +107,13 @@ if (
       file: {type_id: 8},
     },
   }
-  drop $windows.EventData["Process Name"]?
+  if $windows.EventData["Process Name"]? in [null, $ocsf.actor.process.path] {
+    drop $windows.EventData["Process Name"]?
+  }
   $ocsf.actor.process.name = $ocsf.actor.process.path.split("\\")[-1]
   $ocsf.actor.process.file.name = $ocsf.actor.process.name
   $ocsf.actor.process.file.path = $ocsf.actor.process.path
-  drop $windows.System.Execution?, $windows.EventData["Process Name"]?
+  drop $windows.System.Execution?
 }
 // The policy ID and the file hashes stay in unmapped. The hashes are
 // Authenticode hashes of the signed content, not hashes of the file.
