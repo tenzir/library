@@ -1,0 +1,50 @@
+---
+description: "FortiGate configuration change logs → OCSF Entity Management (3004)"
+args:
+  named:
+    - name: event
+      description: The field that holds the event to map.
+      type: field
+---
+
+@name = "ocsf.entity_management"
+
+// FortiGate configuration action → OCSF activity_id.
+let $actions = {
+  Add: 1,
+  Edit: 3,
+  Delete: 4,
+  Move: 5,
+}
+
+$event.ocsf.category_uid = 3
+$event.ocsf.class_uid = 3004
+$event.ocsf.activity_id = $actions[$event.fortinet.action?]? else 99
+if $event.fortinet.action? == null {
+  $event.ocsf.activity_id = 0
+} else if $event.ocsf.activity_id == 99 {
+  $event.ocsf.activity_name = move $event.fortinet.action
+} else {
+  drop $event.fortinet.action
+}
+$event.ocsf.type_uid = $event.ocsf.class_uid * 100 + $event.ocsf.activity_id
+
+// `cfgpath` is the configuration table, such as `firewall.policy`, and
+// `cfgobj` the changed entry in it. An attribute of a table without entries,
+// such as `system.global`, names no entry, so the table is the entity. The
+// changed attributes (`cfgattr`) and the transaction (`cfgtid`) stay in
+// `unmapped`.
+$event.ocsf.entity = {
+  name: (move $event.fortinet.cfgobj?).string() else $event.fortinet.cfgpath?,
+  uid: move $event.fortinet.uuid?,
+  type: move $event.fortinet.cfgpath?,
+  type_id: 99,
+}
+
+// The administrator and the interface they used, such as `GUI(192.0.2.1)`.
+$event.ocsf.actor = {
+  user: {
+    name: move $event.fortinet.user?,
+  },
+}
+fortinet::fortigate::ocsf::admin_endpoint event=$event

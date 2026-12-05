@@ -1,5 +1,5 @@
 ---
-description: Sophos Web Filtering Event -> OCSF HTTP Activity (4002)
+description: Sophos Web Filtering Event -> OCSF Web Resources Activity (6001)
 args:
   named:
     - name: event
@@ -7,17 +7,18 @@ args:
       type: field
 ---
 
-@name = "ocsf.http_activity"
+@name = "ocsf.web_resources_activity"
 
 $event.ocsf.metadata.product.name = "Sophos Endpoint"
 $event.ocsf.metadata.log_name = "siem/events"
 $event.ocsf.metadata.profiles = ["host", "security_control"]
 
-$event.ocsf.category_uid = 4
-$event.ocsf.class_uid = 4002
-$event.ocsf.activity_id = 0
-$event.ocsf.type_uid = 400200
-$event.ocsf.status_id = 1
+// Web control blocked the client from reading a web resource.
+$event.ocsf.category_uid = 6
+$event.ocsf.class_uid = 6001
+$event.ocsf.activity_id = 2
+$event.ocsf.type_uid = $event.ocsf.class_uid * 100 + $event.ocsf.activity_id
+$event.ocsf.status_id = 2  // Failure: the web request was blocked
 $event.ocsf.action_id = 2
 $event.ocsf.disposition_id = 2
 $event.ocsf.time = now()
@@ -43,6 +44,10 @@ $event.ocsf.src_endpoint = {
   },
 }
 
-$event.ocsf.http_request = {
-  uid: $event.ocsf.metadata.original_event_uid,
+// The event names the blocked URL only in its description, and the URL also
+// names the web resource.
+if $event.ocsf.message?.match_regex(r#"https?://[^"\s]+"#) == true {
+  $event.ocsf.web_resources = [
+    $event.ocsf.message.replace_regex(r#"^.*?(https?://[^"\s]+).*$"#, r"\1"),
+  ].map(x => {name: x, url_string: x})
 }

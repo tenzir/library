@@ -86,7 +86,12 @@ if @name != "checkpoint.email.event" {
       name: $event.matched_security_tool? else $event.scan_engine?,
       type_id: 0,
     }
-    drop $event.matched_security_tool?, $event.scan_engine?
+    // The scan engine stays in `unmapped` when the matched tool names the
+    // analytic and the engine differs.
+    if $event.scan_engine? in [null, $ocsf.finding_info.analytic.name] {
+      drop $event.scan_engine?
+    }
+    drop $event.matched_security_tool?
   }
 
   let $states = {
@@ -193,7 +198,17 @@ if @name != "checkpoint.email.event" {
         hashes: [{algorithm_id: 1, value: x.MD5}] if x.MD5? != null else null,
       })
     }
-    drop $event.sender_address?, $event.subject?, $event.sender?
+    // Fallback fields stay in `unmapped` unless the evidence took them or
+    // they repeat what it holds.
+    if $event.subject? in [null, _evidence.email.subject] {
+      drop $event.subject?
+    }
+    if $event.sender_address? in [null, _evidence.email.from] {
+      drop $event.sender_address?
+    }
+    if $event.sender? in [null, _evidence.email.from] {
+      drop $event.sender?
+    }
   }
   // The data template of a DLP event may name no subject or sender.
   if _dlp and $event.subject? == null {

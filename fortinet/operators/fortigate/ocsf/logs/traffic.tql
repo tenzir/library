@@ -18,11 +18,17 @@ let $actions = {
   "server-rst": 3,  // TCP RST from server
   deny: 5,          // blocked by policy before session established
   drop: 4,          // packet dropped mid-session
+  start: 1,         // session start log
 }
 
 $event.ocsf.category_uid = 4
 $event.ocsf.class_uid = 4001
-$event.ocsf.activity_id = $actions[move $event.fortinet.action]? else 0
+$event.ocsf.activity_id = $actions[$event.fortinet.action?]? else 99
+if $event.fortinet.action? == null {
+  $event.ocsf.activity_id = 0
+} else if $event.ocsf.activity_id == 99 {
+  $event.ocsf.activity_name = $event.fortinet.action
+}
 $event.ocsf.type_uid = $event.ocsf.class_uid * 100 + $event.ocsf.activity_id
 
 $event.ocsf.src_endpoint = {
@@ -121,11 +127,49 @@ $event.ocsf.firewall_rule = {
   type: move $event.fortinet.policytype,
 }
 
-// `utmaction` is the outcome of the UTM/IPS engine, distinct from `action`
-// which reflects how the TCP/UDP session itself ended.
-if $event.fortinet.utmaction? != null {
-  $event.ocsf.disposition_id = fortinet::$disposition_ids[move $event.fortinet.utmaction]? else 0
+// The policy denied the session on `deny` and `drop`; every other known
+// action reports a session that the policy allowed.
+match $event.fortinet.action? {
+  "deny" => {
+    $event.ocsf.action_id = 2
+    $event.ocsf.disposition_id = 2
+  }
+  "drop" => {
+    $event.ocsf.action_id = 2
+    $event.ocsf.disposition_id = 6
+  }
+  "accept" | "close" | "client-rst" | "server-rst" | "start" | "timeout" => {
+    $event.ocsf.action_id = 1
+    $event.ocsf.disposition_id = 1
+  }
+  _ => {}
 }
+
+// `utmaction` is the outcome of the UTM/IPS engine, distinct from `action`
+// which reflects how the TCP/UDP session itself ended. It overrides the
+// policy outcome.
+if $event.fortinet.utmaction? != null {
+  if fortinet::$dispositions[$event.fortinet.utmaction]? != null {
+    $event.ocsf.disposition_id = fortinet::$dispositions[$event.fortinet.utmaction].disposition_id
+    $event.ocsf.action_id = fortinet::$dispositions[move $event.fortinet.utmaction].action_id
+  } else {
+    $event.ocsf.action_id = 99
+    $event.ocsf.action = $event.fortinet.utmaction
+    $event.ocsf.disposition_id = 99
+    $event.ocsf.disposition = move $event.fortinet.utmaction
+  }
+}
+
+// A denied session failed; a session closed with a TCP FIN succeeded. Other
+// session ends (accept, resets, timeout) don't state the outcome.
+if $event.ocsf.action_id? == 2 {
+  $event.ocsf.status_id = 2
+} else if $event.fortinet.action? == "close" {
+  $event.ocsf.status_id = 1
+} else {
+  $event.ocsf.status_id = 0
+}
+drop $event.fortinet.action?
 
 // `crscore`/`crlevel` are the composite UTM risk score and level.
 fortinet::fortigate::ocsf::risk event=$event

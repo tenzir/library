@@ -1,0 +1,58 @@
+---
+description: "FortiGate REST API event logs → OCSF API Activity (6003)"
+args:
+  named:
+    - name: event
+      description: The field that holds the event to map.
+      type: field
+---
+
+@name = "ocsf.api_activity"
+
+// HTTP method of the REST API request → OCSF activity_id.
+let $methods = {
+  POST: 1,
+  GET: 2,
+  PUT: 3,
+  DELETE: 4,
+}
+
+$event.ocsf.category_uid = 6
+$event.ocsf.class_uid = 6003
+$event.ocsf.activity_id = $methods[$event.fortinet.method?.to_upper()]? else 99
+if $event.fortinet.method? == null {
+  $event.ocsf.activity_id = 0
+} else if $event.ocsf.activity_id == 99 {
+  $event.ocsf.activity_name = $event.fortinet.method
+}
+$event.ocsf.type_uid = $event.ocsf.class_uid * 100 + $event.ocsf.activity_id
+
+$event.ocsf.api = {
+  operation: $event.fortinet.method?,
+}
+$event.ocsf.http_request = {
+  http_method: move $event.fortinet.method?,
+  url: {
+    path: move $event.fortinet.path?,
+    url_string: move $event.fortinet.url?,
+  },
+}
+
+// `status` is the HTTP status code of the response.
+if $event.fortinet.status? != null {
+  $event.ocsf.http_response = {code: (move $event.fortinet.status).int()}
+  $event.ocsf.status_code = $event.ocsf.http_response.code.string()
+  $event.ocsf.status_id = (
+    1 if $event.ocsf.http_response.code >= 100 and $event.ocsf.http_response.code < 400
+    else 2 if $event.ocsf.http_response.code >= 400 and $event.ocsf.http_response.code < 600
+    else 0
+  )
+}
+
+// The API user and the interface they used, such as `GUI(192.0.2.1)`.
+$event.ocsf.actor = {
+  user: {
+    name: move $event.fortinet.user?,
+  },
+}
+fortinet::fortigate::ocsf::admin_endpoint event=$event
