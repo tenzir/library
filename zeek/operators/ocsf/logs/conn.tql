@@ -18,7 +18,8 @@ zeek::ocsf::map_network $event, $ocsf
 // The ground truth for connection state mapping is here:
 // https://github.com/zeek/zeek/blob/6671e95c6b07dfd59a12ec5507a5c3eb91f163ef/scripts/base/protocols/conn/main.zeek#L184
 let $conn_states = {
-  // S0 means only a SYN seen and S1 the full handshake.
+  // S0 means that the responder never answered, and S1 the full handshake.
+  // An unanswered TCP SYN fails the connection, see below.
   S0: 1,
   S1: 1,
   // Only SF means Close.
@@ -40,9 +41,11 @@ let $conn_states = {
   // Connections Zeek couldn't classify.
   OTH: 6,
 }
-$ocsf.activity_id = $conn_states[$event.conn_state]? else 6
+$ocsf.activity_id = 4 if (
+  $event.conn_state? == "S0" and $ocsf.connection_info.protocol_name? == "tcp"
+) else ($conn_states[$event.conn_state?]? else 6)
 $ocsf.class_uid = 4001
-$ocsf.severity_id = 1
+$ocsf.severity_id = 0
 $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
 
 // --- OCSF: context attributes -----------------
@@ -75,9 +78,36 @@ if $event.local_orig? != null and $event.local_resp? != null {
   }
   drop $event.local_orig, $event.local_resp
 }
-$ocsf.status = "Other"
-$ocsf.status_code = move $event.conn_state
-$ocsf.status_id = 99
+// The connection state tells whether a TCP handshake completed, see
+// https://docs.zeek.org/en/master/scripts/base/protocols/conn/main.zeek.html#type-Conn::Info
+// - Success: the connection was established and ended normally, or is still
+//   open. SF is a normal establishment and termination, and S1 an
+//   established connection without termination.
+// - Failure: the attempt failed. S0 is a SYN without reply, and REJ a
+//   rejected attempt.
+// - Unknown: the outcome is open. RSTO and RSTR are connections that the
+//   originator or the responder reset after the handshake, and S2 and S3
+//   connections that only one side closed, like Suricata's resets and
+//   half-closed flows. OTH is midstream traffic, SH and RSTOS0 a SYN that the
+//   originator closed or aborted without seeing a SYN ACK, and SHR and RSTRH a
+//   SYN ACK without the SYN.
+// UDP has no handshake. A UDP flow succeeds when Zeek saw both directions
+// (SF), and has no known outcome when it saw one direction only, such as S0
+// or SHR. ICMP states never decide the status.
+// The status code keeps the state.
+let $conn_statuses = {
+  SF: 1,
+  S1: 1,
+  S0: 2,
+  REJ: 2,
+}
+$ocsf.status_id = (
+  $conn_statuses[$event.conn_state?]? else 0
+) if $ocsf.connection_info.protocol_name? == "tcp" else (
+  1 if $event.conn_state? == "SF" else 0
+) if $ocsf.connection_info.protocol_name? == "udp" else 0
+$ocsf.status = ["Unknown", "Success", "Failure"][$ocsf.status_id]
+$ocsf.status_code = move $event.conn_state?
 $ocsf.traffic = {
   bytes_in: move $event.resp_bytes?,
   bytes_out: move $event.orig_bytes?,

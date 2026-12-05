@@ -30,6 +30,19 @@ if $event.path?.slice(end=2) == [$ocsf.dst_endpoint.ip?, $ocsf.src_endpoint.ip?]
   drop $event.path
 }
 
+// The HELO/EHLO argument names the client. An address literal, such as
+// `[192.0.2.10]`, or a bare address is no host name and stays in `helo`.
+// JSON readers infer IP values, so the check uses the string.
+$event._helo = $event.helo?.string()
+if (
+  $event._helo not in [null, ""]
+  and not $event._helo.starts_with("[")
+  and ip($event._helo) == null
+) {
+  $ocsf.src_endpoint.hostname = move $event.helo
+}
+drop $event._helo
+
 // Email Activity identifies a message by its sender and recipients. Zeek logs
 // the SMTP envelope (RFC 5321) once the client sends MAIL FROM and RCPT TO, and
 // the header addresses (RFC 5322) only after the server accepted the message
@@ -45,7 +58,7 @@ if (
   drop $ocsf.connection_info?
   $ocsf.activity_id = 1
   $ocsf.class_uid = 4009
-  $ocsf.severity_id = 1
+  $ocsf.severity_id = 0
   $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
   // The header fields hold human-readable mailboxes such as
   // `Name <user@example.org>`, from which the machine-readable fields take the
@@ -92,16 +105,13 @@ if (
     }),
   }
   drop $event.reply_to?, $event.missing_header
-  // The HELO/EHLO argument carries the client's self-reported host name. Zeek
-  // doesn't log which of the two verbs the client sent.
-  $ocsf.command = move $event.helo?
   $ocsf.protocol_name = "SMTP"
   $ocsf.direction_id = 0
   @name = "ocsf.email_activity"
 } else {
   $ocsf.activity_id = 6
   $ocsf.class_uid = 4001
-  $ocsf.severity_id = 1
+  $ocsf.severity_id = 0
   $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
   $ocsf.app_protocol_name = "smtp"
   $ocsf.connection_info.protocol_name = "tcp"
