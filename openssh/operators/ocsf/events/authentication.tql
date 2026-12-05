@@ -15,20 +15,30 @@ let $activity_ids = {
   logoff: 2,
   preauth: 6,
 }
+// The status detail repeats sshd's wording without the variable parts.
+let $status_details = {
+  account_locked: "Account temporarily locked",
+  connection_closed: "Connection closed by authenticating user",
+  invalid_user: "Invalid user",
+  max_auth_attempts: "maximum authentication attempts exceeded",
+  missing_login_user: "Cannot find user",
+  pam_authentication_failure: "Authentication failure",
+  pam_more_failures: "Authentication failure",
+  pam_user_unknown: "User unknown",
+  too_many_authentication_failures: "Too many authentication failures",
+}
+let $method_verbs = {
+  accepted: "Accepted",
+  failed: "Failed",
+  partial: "Partial",
+  postponed: "Postponed",
+}
 @name = "ocsf.authentication"
 
-if $openssh.template in [
-  "account_locked",
-  "connection_closed",
-  "failed",
-  "invalid_user",
-  "max_auth_attempts",
-  "missing_login_user",
-  "pam_authentication_failure",
-  "too_many_authentication_failures",
-] {
-  $openssh.failure_reason = $openssh.template
-}
+$openssh._status_detail = (
+  f"{$method_verbs[$openssh.template]} {$openssh.method}" if $method_verbs[$openssh.template]? != null
+    and $openssh.method? != null
+  else $status_details[$openssh.template]?)
 
 $ocsf.category_uid = 3
 $ocsf.class_uid = 3002
@@ -45,6 +55,10 @@ if $openssh.user.uid? != null {
 if $openssh.source.ip? != null {
   $ocsf.src_endpoint.ip = move $openssh.source.ip?
 }
+// PAM names the remote host instead of its address when sshd resolves it.
+if $openssh.source_hostname? != null {
+  $ocsf.src_endpoint.hostname = move $openssh.source_hostname
+}
 if $openssh.source.port? != null {
   $ocsf.src_endpoint.port = move $openssh.source.port?
 }
@@ -55,9 +69,10 @@ if $openssh.destination?.ip? != null {
 if $openssh.destination?.port? != null {
   $ocsf.dst_endpoint.port = move $openssh.destination.port?
 }
-if $openssh.failure_reason? != null {
-  $ocsf.status_detail = move $openssh.failure_reason
+if $openssh._status_detail != null {
+  $ocsf.status_detail = $openssh._status_detail
 }
+drop $openssh._status_detail
 if $openssh.certificate_error? != null {
   $ocsf.status_detail = move $openssh.certificate_error
 }
@@ -68,15 +83,21 @@ if $openssh.disconnect_code? != null {
 if $openssh.disconnect_reason? != null {
   $ocsf.status_detail = move $openssh.disconnect_reason
 }
+// The status detail can already name the reason for too many failures.
+if $openssh.auth_failure_reason? == $ocsf.status_detail? {
+  drop $openssh.auth_failure_reason?
+}
 if $openssh.session? != null {
   $ocsf.session = {
     created_time: move $openssh.session.time?,
     expiration_time: move $openssh.session.expiration_time?,
     is_remote: true,
     issuer: "sshd",
-    uid: f"{$ocsf.device.hostname?}:{$openssh.child_process_id?}:{$openssh.session.session_id?}",
   }
-  drop $openssh.session.user?, $openssh.session.source_ip?, $openssh.session.source_port?, $openssh.session.session_id?, $openssh.session.activity?, $openssh.session.template?, $openssh.session.closed?
+  if $openssh.session.terminal? != null {
+    $ocsf.session.terminal = move $openssh.session.terminal
+  }
+  drop $openssh.session.user?, $openssh.session.source_ip?, $openssh.session.source_port?, $openssh.session.activity?, $openssh.session.template?, $openssh.session.closed?
   $openssh.session = drop_null_fields($openssh.session)
 }
 if $openssh.child_process_id? != null {
@@ -91,6 +112,19 @@ if certificate_records?.length() > 0 {
     serial_number: certificate_record.certificate_serial.string(),
     uid: certificate_record.certificate_id,
   }
+}
+// A refused certificate names the certificate the client presented.
+if (certificate_records?.length() else 0) == 0 and $openssh.certificate_id? != null {
+  $ocsf.certificate = {
+    issuer: f"{move $openssh.certificate_ca_type} CA {move $openssh.certificate_ca_fingerprint}",
+    serial_number: (move $openssh.certificate_serial).string(),
+    uid: move $openssh.certificate_id,
+  }
+}
+// Keys that sshd accepted for a check other than the one that signed in.
+key_fingerprints = distinct(key_records?.map(item => f"{item.key_type} {item.key_fingerprint}"))
+if key_fingerprints.where(k => k != $openssh.credential?).length() > 0 {
+  $openssh.accepted_key_fingerprints = key_fingerprints
 }
 authorized_key_locations = distinct(key_records?.map(item => item.key_location?))
 if authorized_key_locations.length() > 0 {
@@ -119,7 +153,12 @@ if $openssh.auth_methods? != null {
   has_public_key = $openssh.auth_methods.search("publickey", exact=true)
   has_password = $openssh.auth_methods.search("password", exact=true)
   has_interactive = $openssh.auth_methods.where(method => method.starts_with("keyboard-interactive")).length() > 0
-  $ocsf.is_mfa = has_public_key and (has_password or has_interactive)
+  // PAM can run a second factor inside a single method, so only a key plus a
+  // password or keyboard-interactive method states MFA. Otherwise it stays
+  // unknown.
+  if has_public_key and (has_password or has_interactive) {
+    $ocsf.is_mfa = true
+  }
   drop $openssh.auth_methods, $openssh.method?
 }
 
@@ -129,7 +168,7 @@ if $openssh.user.is_invalid? == false {
 if $openssh.preauth? == false {
   drop $openssh.preauth
 }
-drop $openssh.template, $openssh.user.name?, $openssh.user.uid?, $openssh.source, $openssh.destination?, certificate_records?, certificate_record?, key_records?, authorized_key_locations?, certificate_ca_files?, has_public_key?, has_password?, has_interactive?
+drop $openssh.template, $openssh.user.name?, $openssh.user.uid?, $openssh.source, $openssh.destination?, certificate_records?, certificate_record?, key_records?, key_fingerprints?, authorized_key_locations?, certificate_ca_files?, has_public_key?, has_password?, has_interactive?
 $openssh.user = drop_null_fields($openssh.user)
 if $openssh.user.keys().length() == 0 {
   drop $openssh.user

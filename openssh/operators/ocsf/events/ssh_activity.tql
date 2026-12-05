@@ -10,6 +10,7 @@ args:
 
 let $activity_ids = {
   open: 1,
+  close: 2,
   fail: 4,
   refuse: 5,
 }
@@ -18,6 +19,43 @@ $ocsf.category_uid = 4
 $ocsf.class_uid = 4007
 $ocsf.activity_id = $activity_ids[$openssh.activity]
 $ocsf.status_detail = move $openssh.network_reason?
+if $openssh.disconnect_code? != null {
+  $ocsf.status_code = $openssh.disconnect_code.string()
+  drop $openssh.disconnect_code
+}
+if $openssh.disconnect_reason? != null {
+  $ocsf.status_detail = move $openssh.disconnect_reason
+}
+// sshd counts the bytes it sent to the client and received from it. The
+// client is the source, so sent bytes flow inbound.
+if $openssh.bytes_sent? != null {
+  $ocsf.traffic.bytes_in = move $openssh.bytes_sent
+}
+if $openssh.bytes_received? != null {
+  $ocsf.traffic.bytes_out = move $openssh.bytes_received
+}
+// A connection that never reached a verdict can still name the login method
+// that the client offered. OpenSSH method names map to the SSH
+// authentication types; a certificate signs in through `publickey`.
+if $openssh.method? != null {
+  $ocsf.auth_type_id = (
+    1 if $openssh.method == "publickey" and $openssh.credential?.match_regex("^[^ ]+-CERT ")
+    else {
+      password: 5,
+      publickey: 6,
+      hostbased: 3,
+      "gssapi-with-mic": 2,
+      "gssapi-keyex": 2,
+    }[$openssh.method]? else (4 if $openssh.method.starts_with("keyboard-interactive") else 99))
+  if $ocsf.auth_type_id == 99 {
+    $ocsf.auth_type = $openssh.method
+  }
+  drop $openssh.method
+}
+// A session disconnect names the user whose connection ends.
+if $openssh.user?.name? != null {
+  $ocsf.actor.user.name = move $openssh.user.name
+}
 if $openssh.source?.ip? != null {
   $ocsf.src_endpoint.ip = move $openssh.source.ip?
 }
@@ -38,7 +76,6 @@ if $openssh.destination?.port? != null {
 $ocsf.connection_info.protocol_name = "tcp"
 $ocsf.connection_info.protocol_num = 6
 if $openssh.template != "forward_denied" {
-  $ocsf.dst_endpoint.svc_name = "sshd"
   $ocsf.connection_info.direction_id = 1
 } else {
   $ocsf.connection_info.direction_id = 0

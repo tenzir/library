@@ -48,10 +48,9 @@ $ocsf = {
   end_time: (move $openssh.end_time?).round(1us),
   duration: move $openssh.duration?,
   count: move $openssh.count?,
-  severity_id: 1,
+  severity_id: 0,
   metadata: {
     version: "1.9.0",
-    log_provider: "OpenSSH",
     profiles: ["host"],
     product: {
       name: "OpenSSH",
@@ -66,6 +65,10 @@ if $openssh.raw_data? != null {
 $openssh.hostname = move $openssh.hostname? else $openssh.syslog?.hostname?
 if $openssh.hostname? != null {
   $ocsf.device = {hostname: $openssh.hostname, type_id: 0}
+}
+if $openssh.syslog?.machine_id? != null {
+  $ocsf.device.uid = $openssh.syslog.machine_id
+  $ocsf.device.type_id = 0
 }
 if $openssh.outcome? != null {
   $ocsf.status_id = $status_ids[move $openssh.outcome]?
@@ -93,7 +96,10 @@ match $openssh.category? {
 }
 
 if $openssh.syslog? != null {
-  $ocsf.metadata.log_format = "syslog"
+  $ocsf.metadata.log_format = $openssh.syslog.format? else "syslog"
+  if $openssh.syslog.provider? != null {
+    $ocsf.metadata.log_provider = $openssh.syslog.provider
+  }
   if $openssh.syslog.version? != null {
     $ocsf.metadata.log_version = $openssh.syslog.version.string()
   }
@@ -106,28 +112,32 @@ if $openssh.syslog? != null {
   if $ocsf.class_uid == 0 {
     $ocsf.message = $openssh.syslog.message.trim_start()
   }
+  // The Syslog level maps with the library's shared level table: emergency,
+  // alert, and critical are Critical, error is Medium, warning is Low, and
+  // notice, informational, and debug are Informational.
   match $openssh.syslog.severity? {
     0 => {
-      $ocsf.severity_id = 6
+      $ocsf.severity_id = 5
       $ocsf.metadata.log_level = "Emergency"
     }
-    1 | 2 => {
+    1 => {
       $ocsf.severity_id = 5
       $ocsf.metadata.log_level = "Alert"
-      if $openssh.syslog.severity == 2 {
-        $ocsf.metadata.log_level = "Critical"
-      }
+    }
+    2 => {
+      $ocsf.severity_id = 5
+      $ocsf.metadata.log_level = "Critical"
     }
     3 => {
-      $ocsf.severity_id = 4
+      $ocsf.severity_id = 3
       $ocsf.metadata.log_level = "Error"
     }
     4 => {
-      $ocsf.severity_id = 3
+      $ocsf.severity_id = 2
       $ocsf.metadata.log_level = "Warning"
     }
     5 => {
-      $ocsf.severity_id = 2
+      $ocsf.severity_id = 1
       $ocsf.metadata.log_level = "Notice"
     }
     6 => {
@@ -140,11 +150,21 @@ if $openssh.syslog? != null {
     }
     _ => {}
   }
-  if $ocsf.class_uid == 3002 and $openssh.syslog.app_name? != null {
+  // An OCSF process needs a PID, so the logon process exists only with one.
+  if $ocsf.class_uid == 3002 and $openssh.syslog.app_name? != null and $openssh.syslog.process_id? != null {
     $ocsf.logon_process.name = $openssh.syslog.app_name
   }
-  if $ocsf.class_uid == 3002 and $openssh.syslog.process_id? != null {
-    $ocsf.logon_process.pid = $openssh.syslog.process_id.int()
+  // The daemon's process ID links the events of one connection. OCSF has an
+  // attribute for it only in Authentication; other classes keep it unmapped.
+  if $openssh.syslog.process_id? != null {
+    if $ocsf.class_uid == 3002 {
+      $ocsf.logon_process.pid = $openssh.syslog.process_id.int()
+    } else {
+      $openssh.process_id = $openssh.syslog.process_id.int()
+    }
+    if $ocsf.device?.hostname? != null {
+      $ocsf.metadata.correlation_uid = f"{$ocsf.device.hostname}:sshd:{$openssh.syslog.process_id}"
+    }
   }
   if $openssh.syslog.structured_data?.keys().length() == 0 {
     drop $openssh.syslog.structured_data
@@ -215,7 +235,9 @@ if $ocsf.class_uid == 3002 {
     $ocsf.message = $ocsf.message.trim_end(".") + f" from {$ocsf.src_endpoint.ip}."
   }
 } else if $ocsf.class_uid == 4007 {
-  if $ocsf.activity_id == 5 {
+  if $ocsf.activity_id == 2 {
+    $ocsf.message = "SSH connection closed."
+  } else if $ocsf.activity_id == 5 {
     $ocsf.message = "SSH request refused."
   } else if $ocsf.activity_id == 4 {
     $ocsf.message = "SSH request failed."

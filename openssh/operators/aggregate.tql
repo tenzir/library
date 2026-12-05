@@ -16,11 +16,34 @@ description: |
   pipeline. `openssh::ocsf::normalize` does this implicitly. Leave it out for
   strict one-message-in, one-event-out processing.
 
-  Records correlate per host and daemon process within bounded event-time windows.
-  The correlation itself runs on the collected record list of each process, so
-  the per-record work stays in one pass regardless of how many message
-  templates participate. For example, it combines an accepted-key record with
-  its PAM session-open record.
+  The operator groups records by host and process ID in 1-minute event-time
+  windows. For example, it combines an accepted-key record with its PAM
+  session-open record. The correlation runs on the collected record list of
+  each process, so the per-record work stays in one pass regardless of how
+  many message templates participate.
+
+  An event leaves the operator when its window closes: once a later record of
+  any host carries a timestamp 40 seconds past the end of the minute, or 2
+  minutes after the window received its last record.
+
+  `VERBOSE` session records join their login in a second window, which
+  collects by arrival for 10 seconds. When you replay files, this joins a
+  session whose records cross a minute boundary. In a live stream, the login
+  leaves the first window up to a minute before such session records, so they
+  stay separate events, as before. Records of a reused child process ID that
+  lie more than 5 minutes apart stay separate events.
+
+  All hosts in one pipeline share one event-time clock: the newest timestamp
+  of any host closes the windows of all hosts. When one host runs more than 40
+  seconds ahead of another, the other host's correlated records arrive late
+  and the operator drops them with a warning, while its standalone records
+  pass. With several hosts on one stream, use one listener and pipeline per
+  host, and keep host clocks and time zones consistent. RFC 3164 timestamps
+  carry no time zone and are read as UTC.
+
+  An attempt whose records cross a minute boundary becomes two events with the
+  same host and process ID. Join them downstream if you need one event per
+  attempt.
 args:
   positional:
     - name: log
@@ -34,11 +57,11 @@ args:
 // Authentication evidence attaches either to the next terminal outcome or to
 // the preceding successful outcome. Terminal records close an attempt.
 $openssh._role = ("before" if $openssh.template in ["accepted_certificate", "accepted_key", "partial", "postponed", "ssh_connection"]
-  else "failure_evidence" if $openssh.template in ["account_locked", "certificate_invalid", "failed", "invalid_user", "max_auth_attempts", "missing_login_user", "pam_authentication_failure"]
+  else "failure_evidence" if $openssh.template in ["account_locked", "certificate_invalid", "failed", "invalid_user", "max_auth_attempts", "missing_login_user", "pam_authentication_failure", "pam_more_failures", "pam_user_unknown"]
   else "terminal" if $openssh.template in ["accepted", "too_many_authentication_failures"]
   else "terminal" if $openssh.template == "connection_closed" and $openssh.outcome == "failure"
   else "after" if $openssh.template in ["pam_session_opened", "session_closed", "session_started", "user_child"]
-  else "network_logoff" if $openssh.template in ["received_disconnect", "disconnected"]
+  else "network_logoff" if $openssh.template in ["closing_connection", "disconnected", "received_disconnect", "transferred"]
   else "standalone")
 $openssh._terminal = $openssh._role == "terminal"
 $openssh._terminal_outcome = $openssh.outcome if $openssh._terminal else null
@@ -55,12 +78,18 @@ if $openssh._role == "standalone" {
   // The window only holds the keyed collection; everything after it computes
   // on the per-process record lists and therefore instantiates once, not per
   // window firing.
-  // Advance event-time windows incrementally for bulk historical batches.
   // Records of one process often share a timestamp at whole-second
   // precision. Their arrival position keeps the source order among them.
   enumerate $openssh._seq
+  // One record per batch works around an engine hang in Tenzir 6.23 and
+  // 7.0.0-rc.9: with multi-record batches from a paced live stream, an
+  // event-time window can stop emitting and never finish at the end of input.
+  // Remove it once the engine fixes the hang.
   batch 1
-  window size=1min, on=$openssh.syslog.timestamp, tolerance=40s, idle_timeout=30s {
+  // Records of one window arrive at most the window size plus the tolerance
+  // apart, so a longer idle timeout never closes a window that can still
+  // receive records. A shorter one would drop a late record of a quiet host.
+  window size=1min, on=$openssh.syslog.timestamp, tolerance=40s, idle_timeout=2min {
     summarize \
       _records=collect({
         t: $openssh.syslog.timestamp,
@@ -69,7 +98,7 @@ if $openssh._role == "standalone" {
         role: $openssh._role,
         terminal: $openssh._terminal,
         outcome: $openssh._terminal_outcome,
-        o: $openssh,
+        o: $openssh.print_ndjson(),
       }),
       _host=$openssh._host,
       _pid=$openssh._pid
@@ -81,25 +110,46 @@ if $openssh._role == "standalone" {
   // lexicographic sort orders by time and keeps the source order among
   // records with the same timestamp.
   _records = _records.sort()
+  // The records travel as JSON text through the window, which is cheaper to
+  // collect than the wide record. Parsing restores the address and time types.
+  _records = _records.map(r => {
+    ...r,
+    o: r.o.parse_json(),
+  })
+  _records = _records.map(r => {
+    ...r,
+    o: {
+      ...r.o,
+      listen_ip: ip(r.o.listen_ip),
+      _raw_source_ip: ip(r.o._raw_source_ip?),
+      source: {ip: ip(r.o.source.ip), port: r.o.source.port},
+      destination: {ip: ip(r.o.destination.ip), port: r.o.destination.port},
+      syslog: {...r.o.syslog, timestamp: time(r.o.syslog.timestamp)},
+    },
+  })
   _touts = _records.where(r => r.terminal).map(r => {t: r.t, i: r.i, outcome: r.outcome})
+  _fevs = _records.where(r => r.role == "failure_evidence").map(r => {t: r.t, i: r.i})
   _keyed = _records.map(r => {
     ...r,
     past: _touts.where(x => x.t < r.t or (x.t == r.t and x.i <= r.i)).length(),
     past_outcome: _touts.where(x => x.t < r.t or (x.t == r.t and x.i <= r.i)).last().outcome?,
     next_outcome: _touts.where(x => x.t > r.t or (x.t == r.t and x.i >= r.i)).first().outcome?,
+    next_failure: _fevs.where(x => x.t > r.t or (x.t == r.t and x.i > r.i)).length() > 0,
   })
   _keyed = _keyed.map(r => {
     ...r,
     key: (f"attempt:{r.past}" if r.role in ["terminal", "after"]
       else "network_logoff" if r.role == "network_logoff"
       else f"attempt:{r.past + 1}" if r.role == "before" and r.next_outcome != null
-      else f"pending:{r.past}" if r.role == "before"
+      // Context without a later verdict joins the failure evidence that
+      // follows it, such as an invalid user, which has no terminal record.
+      else f"pending:{r.past}" if r.role == "before" and not r.next_failure
       else f"attempt:{r.past + 1}" if r.role == "failure_evidence" and r.next_outcome == "failure"
-      else f"attempt:{r.past}" if r.role == "failure_evidence" and r.next_outcome == null and r.past_outcome == "failure"
-      else f"failure:{r.past}" if r.role == "failure_evidence"
+      else f"attempt:{r.past}" if r.role in ["before", "failure_evidence"] and r.next_outcome == null and r.past_outcome == "failure"
+      else f"failure:{r.past}" if r.role in ["before", "failure_evidence"]
       else f"standalone:{r.t}:{r.m}"),
   })
-  drop _records, _touts
+  drop _records, _touts, _fevs
 
   _keys = _keyed.map(r => r.key).distinct()
   _keys = _keys.map(k => {
@@ -117,7 +167,7 @@ if $openssh._role == "standalone" {
   // pam_faillock outranks both.
   _sel = [
     _arecs.where(r => r.o.template == "account_locked").first(),
-    _arecs.where(r => not (r.o.template in ["accepted_certificate", "accepted_key", "certificate_invalid", "pam_session_opened", "partial", "received_disconnect", "postponed", "missing_login_user", "session_closed", "ssh_connection", "user_child"])).last(),
+    _arecs.where(r => not (r.o.template in ["accepted_certificate", "accepted_key", "certificate_invalid", "pam_session_opened", "partial", "received_disconnect", "postponed", "missing_login_user", "pam_more_failures", "pam_user_unknown", "session_closed", "ssh_connection", "transferred", "user_child"])).last(),
     _arecs.first(),
   ].where(c => c != null).first()
   _locked = _arecs.where(r => r.o.template == "account_locked").first() != null
@@ -125,6 +175,8 @@ if $openssh._role == "standalone" {
   _disc = _arecs.where(r => r.o.template == "received_disconnect").first()
   _post = _arecs.where(r => r.o.template == "postponed").first()
   _fail = _arecs.where(r => r.o.template == "failed").last()
+  // A failed method, also for an invalid user, so that the verdict keeps it.
+  _tried = _arecs.where(r => r.o.template in ["failed", "invalid_user"] and r.o.method != null)
   _cert = _arecs.where(r => r.o.template == "certificate_invalid").first()
   _close = _arecs.where(r => r.o.template == "connection_closed").first()
   _child = _arecs.where(r => r.o.template == "user_child").map(r => r.o.child_process_id).where(c => c != null).first()
@@ -158,11 +210,16 @@ if $openssh._role == "standalone" {
   $openssh = {
     method: (_fail.o?.method? if _fold_close or _fold_lock
       else (_post.o?.method? if _fold_postponed
-      else _sel.o.method)),
+      else _sel.o.method)) else _tried.last().o?.method?,
     protocol: (_fail.o?.protocol? if _fold_close or _fold_lock
       else (_post.o?.protocol? if _fold_postponed
-      else _sel.o.protocol)),
-    credential: _fail.o?.credential? if _fold_close or _fold_lock else _sel.o.credential,
+      else _sel.o.protocol)) else _tried.last().o?.protocol?,
+    credential: (_fail.o?.credential? if _fold_close or _fold_lock else _sel.o.credential) else _tried.last().o?.credential?,
+    // Earlier failures with another method or key remain visible.
+    failed_attempts: (_tried.map(r => {method: r.o.method, credential: r.o.credential}).distinct()
+      if _tried.map(r => {method: r.o.method, credential: r.o.credential}).distinct().length() > 1 else null),
+    partial_credentials: (_arecs.where(r => r.o.template == "partial").map(r => r.o.credential).where(c => c != null).distinct()
+      if _arecs.where(r => r.o.template == "partial" and r.o.credential != null).length() > 0 else null),
     disconnect_code: _disc.o?.disconnect_code? if _disc != null else _sel.o.disconnect_code,
     disconnect_reason: _disc.o?.disconnect_reason? if _disc != null else _sel.o.disconnect_reason,
     network_reason: _sel.o.network_reason,
@@ -177,18 +234,23 @@ if $openssh._role == "standalone" {
     key_type: _sel.o.key_type,
     key_fingerprint: _sel.o.key_fingerprint,
     key_location: _sel.o.key_location,
-    certificate_id: _sel.o.certificate_id,
-    certificate_serial: _sel.o.certificate_serial,
-    certificate_ca_type: _sel.o.certificate_ca_type,
-    certificate_ca_fingerprint: _sel.o.certificate_ca_fingerprint,
+    certificate_id: _sel.o.certificate_id else _cert.o?.certificate_id?,
+    certificate_serial: _sel.o.certificate_serial else _cert.o?.certificate_serial?,
+    certificate_ca_type: _sel.o.certificate_ca_type else _cert.o?.certificate_ca_type?,
+    certificate_ca_fingerprint: _sel.o.certificate_ca_fingerprint else _cert.o?.certificate_ca_fingerprint?,
     certificate_ca_file: _sel.o.certificate_ca_file,
     certificate_reason: _sel.o.certificate_reason,
     certificate_error: _cert.o?.certificate_reason? if _cert != null else null,
     session_type: _sel.o.session_type,
     subsystem: _sel.o.subsystem,
+    terminal: _sel.o.terminal,
     session_id: _sel.o.session_id,
     child_process_id: _child if _child != null else _sel.o.child_process_id,
-    auth_failure_reason: _sel.o.auth_failure_reason,
+    auth_failure_reason: _sel.o.auth_failure_reason else _arecs.map(r => r.o.auth_failure_reason).where(x => x != null).first(),
+    pam_more_failures: _arecs.map(r => r.o.pam_more_failures).where(x => x != null).first(),
+    bytes_sent: _arecs.map(r => r.o.bytes_sent).where(x => x != null).first(),
+    bytes_received: _arecs.map(r => r.o.bytes_received).where(x => x != null).first(),
+    source_hostname: _sel.o.source_hostname,
     template: _fail.o?.template? if _fold_close else _sel.o.template,
     activity: _sel.o.activity,
     outcome: _sel.o.outcome,
@@ -228,6 +290,7 @@ if $openssh._role == "standalone" {
       source_port: _start.o?._raw_source_port?,
       session_type: _start.o?.session_type?,
       subsystem: _start.o?.subsystem?,
+      terminal: _start.o?.terminal?,
       session_id: _start.o?.session_id?,
       activity: _start.o?.activity?,
       template: _start.o?.template?,
@@ -254,19 +317,34 @@ if $openssh._role == "standalone" {
   }
   $openssh.raw_data_size = $openssh.raw_data.length_bytes()
 
+  // A verdict may omit the peer that companion evidence names, such as the
+  // address of an older invalid-user record or the host name from PAM.
+  if $openssh.category == "authentication" and $openssh.source.ip == null {
+    $openssh.source = (_arecs.where(r => r.o.source.ip? != null and r.o.source.port? != null).last().o?.source?
+      else _arecs.where(r => r.o.source.ip? != null).last().o?.source?
+      else $openssh.source)
+  }
+  if $openssh.category == "authentication" and $openssh.source.ip != null and $openssh.source.port == null {
+    _srcip = $openssh.source.ip
+    $openssh.source.port = _arecs.where(r => r.o.source.ip? == _srcip and r.o.source.port? != null).last().o?.source?.port?
+    drop _srcip
+  }
+  if $openssh.source_hostname == null {
+    $openssh.source_hostname = _arecs.map(r => r.o.source_hostname?).where(h => h != null).first()
+  }
   // A PAM verdict may omit the user named by companion evidence. Recover
   // that identity only when the attempt names exactly one user.
   if $openssh.user.name == null and $openssh.user.uid == null and _attempt_users.length() == 1 {
     $openssh.user = _arecs.where(r => r.o.user.name? == _attempt_users[0]).last().o.user
   }
   drop _arecs, _sel, _locked, _pam, _disc, _post, _fail, _cert, _close, _child
-  drop _start, _end, _conn, _accepted_keys, _attempt_users, _auth_methods
+  drop _tried, _start, _end, _conn, _accepted_keys, _attempt_users, _auth_methods
   drop _raws, _severity, _n, _fold_close, _fold_lock, _fold_postponed
 
   // A transport open contributes endpoint and timing context to a matching
-  // authentication event. Without a login attempt, retain it as a Base Event.
+  // authentication event. Without a login attempt, it stays an SSH
+  // connection open without a principal.
   if $openssh.template == "ssh_connection" {
-    $openssh.category = null
     $openssh.user.name = null
     $openssh.user.uid = null
     $openssh.user.is_invalid = null
@@ -279,8 +357,10 @@ if $openssh._role == "standalone" {
   if $openssh.child_process_id != null or $openssh.template in ["session_closed", "session_started"] {
     $openssh._cpid = $openssh.child_process_id.string() else $openssh.syslog.process_id? else $openssh.syslog.timestamp.string()
     $openssh._chost = $openssh.syslog.hostname
-    // The preceding window can reorder records across its size and tolerance.
-    window size=1min, on=$openssh.syslog.timestamp, tolerance=2min, idle_timeout=30s {
+    // The first window emits a parent and its child within moments of each
+    // other, but concurrent windows interleave their output, so the join
+    // collects by arrival rather than by event time.
+    window size=10s {
       summarize \
         _items=collect({
           t: $openssh.start_time else $openssh.syslog.timestamp,
@@ -288,14 +368,23 @@ if $openssh._role == "standalone" {
           tmpl: $openssh.template,
           ev: $openssh,
         }),
-        _start2=min($openssh.start_time else $openssh.syslog.timestamp),
-        _end2=max($openssh.end_time else $openssh.syslog.timestamp),
-        _n2=sum($openssh.count else 1),
         _chost=$openssh._chost,
         _cpid=$openssh._cpid
     }
     batch timeout=1s
     _items = _items.sort(cmp=(l, r) => l.t < r.t)
+    // A fast replay can put a reused child process ID from hours apart into
+    // one collection. More than five minutes between items start a new join.
+    _ts = _items.map(r => r.t)
+    _starts = [_ts[0], ...zip(_ts.slice(begin=1), _ts.slice(end=-1)).where(p => p.left - p.right > 5min).map(p => p.left)]
+    _items = _items.map(r => {...r, seg: _starts.where(s => s <= r.t).last()})
+    _segs = _starts.distinct()
+    unroll _segs
+    _items = _items.where(r => r.seg == _segs)
+    _start2 = _items.map(r => r.ev.start_time? else r.t).min()
+    _end2 = _items.map(r => r.ev.end_time? else r.ev.syslog.timestamp).max()
+    _n2 = _items.map(r => r.ev.count? else 1).sum()
+    drop _ts, _starts, _segs
     _auth = _items.where(i => i.cat == "authentication").last()
     _sess = _items.where(i => i.tmpl in ["session_closed", "session_started"]).last()
     $openssh = [_auth, _items.first()].where(c => c != null).first().ev?
@@ -308,6 +397,7 @@ if $openssh._role == "standalone" {
         source_port: _sess.ev?.session?.source_port? if _sess.ev?.session?.template? != null else _sess.ev?._raw_source_port?,
         session_type: _sess.ev?.session?.session_type? if _sess.ev?.session?.template? != null else _sess.ev?.session_type?,
         subsystem: _sess.ev?.session?.subsystem? if _sess.ev?.session?.template? != null else _sess.ev?.subsystem?,
+        terminal: _sess.ev?.session?.terminal? if _sess.ev?.session?.template? != null else _sess.ev?.terminal?,
         session_id: _sess.ev?.session?.session_id? if _sess.ev?.session?.template? != null else _sess.ev?.session_id?,
         activity: _sess.ev?.session?.activity? if _sess.ev?.session?.template? != null else _sess.ev?.activity?,
         template: _sess.ev?.session?.template? if _sess.ev?.session?.template? != null else _sess.ev?.template?,
