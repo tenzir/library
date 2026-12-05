@@ -18,9 +18,29 @@ $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
 
 $ocsf.metadata.profiles = ["security_control"]
 
-// Suricata severity 1 is the most severe.
-let $severities = [0, 4, 3, 2, 1]
-$ocsf.severity_id = $severities[move $event.alert.severity]? else 0
+// Rule authors can state the severity of a signature in its metadata, such as
+// `Major`, which rates the signature more precisely than the priority of its
+// class type. Otherwise, the priority applies, which Suricata logs as
+// `severity` from 1, the most severe, to 255. The severity that isn't used
+// stays in `unmapped`.
+let $signature_severities = {
+  informational: 1,
+  minor: 2,
+  major: 4,
+  critical: 5,
+}
+let $priorities = [0, 4, 3, 2]
+$event._signature_severity = $signature_severities[$event.alert.metadata?.signature_severity?[0]?.to_lower()]?
+$ocsf.severity_id = $event._signature_severity else (
+  $priorities[$event.alert.severity]? else (1 if $event.alert.severity? >= 4 else 0)
+)
+// Further values of the signature severity stay with the first one.
+if $event._signature_severity != null and $event.alert.metadata.signature_severity.length() == 1 {
+  drop $event.alert.metadata.signature_severity
+} else if $event._signature_severity == null {
+  drop $event.alert.severity
+}
+drop $event._signature_severity
 
 // --- OCSF: primary attributes -----------------
 
@@ -92,8 +112,6 @@ $ocsf.finding_info = {
   analytic: {
     type: "Rule",
     type_id: 1,
-    // The generator ID is a reasonable field for algorithm.
-    algorithm: (move $event.alert.gid).string(),
     category: move $event.alert.category,
     name: $event.alert.signature,
     uid: $event.alert.signature_id.string(),

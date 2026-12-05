@@ -15,6 +15,16 @@ args:
 // traffic instead. Suricata logs no SMTP reply codes, so neither class tells
 // the outcome. The email `status` describes the parser state, not the outcome
 // of the transaction.
+
+// The HELO/EHLO argument is the host name that the client reports for itself.
+// An address literal such as `[192.0.2.10]` (RFC 5321, section 4.1.3), or a
+// bare address, names no host and keeps its original key. Suricata doesn't
+// log which of the two verbs the client sent.
+let $address_literal = "^(\\[.*\\]|[0-9.]+|.*:.*)$"
+if $ocsf.src_endpoint? != null and $event.smtp?.helo? != null and not $event.smtp.helo.match_regex($address_literal) {
+  $ocsf.src_endpoint.hostname = move $event.smtp.helo
+}
+
 if (
   $event.smtp?.mail_from? != null
   or $event.smtp?.rcpt_to? not in [null, []]
@@ -26,7 +36,7 @@ if (
   $ocsf.activity_id = 1
   $ocsf.category_uid = 4
   $ocsf.class_uid = 4009
-  $ocsf.severity_id = 1
+  $ocsf.severity_id = 0
   $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
 
   // --- OCSF: context attributes -----------------
@@ -36,9 +46,7 @@ if (
   // --- OCSF: primary attributes -----------------
 
   $ocsf.protocol_name = "SMTP"
-  // The HELO/EHLO argument carries the client's self-reported host name.
-  // Suricata doesn't log which of the two verbs the client sent.
-  $ocsf.command = move $event.smtp.helo?
+  $ocsf.status_id = 0
   // The header fields hold human-readable mailboxes such as
   // `Name <user@example.org>`, from which the machine-readable fields take the
   // address. Without header addresses, such as for a rejected envelope or an
@@ -80,10 +88,11 @@ if (
   $ocsf.activity_id = 6
   $ocsf.category_uid = 4
   $ocsf.class_uid = 4001
-  $ocsf.severity_id = 1
+  $ocsf.severity_id = 0
   $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
   suricata::ocsf::map_connection_info $event, $ocsf
   $ocsf.app_protocol_name = "smtp"
+  $ocsf.status_id = 0
 
   @name = "ocsf.network_activity"
 }

@@ -31,7 +31,7 @@ if $event.mqtt.connack?.return_code? not in [null, 0] {
 
 $ocsf.category_uid = 4
 $ocsf.class_uid = 4001
-$ocsf.severity_id = 1
+$ocsf.severity_id = 0
 $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
 
 // --- OCSF: context attributes -----------------
@@ -42,14 +42,18 @@ $ocsf.connection_info.session.uid = move $event.mqtt.connect?.client_id?
 // --- OCSF: primary attributes -----------------
 
 $ocsf.message = move $event.mqtt.publish?.topic?
-// The payload is binary.
-drop $event.mqtt.publish?.message?
+// Network Activity has no attribute for the payload, so it keeps its original
+// key.
 
 // CONNACK return codes other than 0 and MQTT 5 disconnect reason codes from
 // 0x80 on report failures. MQTT 3 disconnects carry no reason and always
 // close the connection normally.
 $ocsf.status_code = (move $event.mqtt.connack?.return_code? else $event.mqtt.disconnect?.reason_code?).string()
-drop $event.mqtt.disconnect?.reason_code?
+// The disconnect reason stays in `unmapped` when the connect acknowledgment
+// sets the status code.
+if $ocsf.status_code == $event.mqtt.disconnect?.reason_code?.string() {
+  drop $event.mqtt.disconnect?.reason_code?
+}
 if $ocsf.status_code == null {
   $ocsf.status_id = 1 if $event.mqtt.disconnect? != null else 0
 } else if $event.mqtt.disconnect? != null {

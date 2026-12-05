@@ -23,7 +23,7 @@ let $activity_ids = {
 
 $ocsf.class_uid = 4004
 $ocsf.activity_id = $activity_ids[$event.dhcp.dhcp_type?]? else 0
-$ocsf.severity_id = 1
+$ocsf.severity_id = 0
 $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
 
 // --- OCSF: primary attributes -----------------
@@ -40,8 +40,16 @@ if $event.dhcp.type? == "reply" {
 $ocsf.src_endpoint.hostname = move $event.dhcp.hostname?
 $ocsf.src_endpoint.mac = move $event.dhcp.client_mac?
 // The assigned address replaces broadcast and unspecified packet addresses.
-// Suricata logs 0.0.0.0 when the server assigned none.
+// Suricata logs 0.0.0.0 when the server assigned none. A different packet
+// address of the client keeps its original key.
 if $event.dhcp.assigned_ip? not in [null, 0.0.0.0] {
+  if $ocsf.src_endpoint?.ip? not in [null, $event.dhcp.assigned_ip] {
+    if $event.dhcp.type? == "reply" {
+      $event.dest_ip = $ocsf.src_endpoint.ip
+    } else {
+      $event.src_ip = $ocsf.src_endpoint.ip
+    }
+  }
   $ocsf.src_endpoint.ip = move $event.dhcp.assigned_ip
 }
 $ocsf.lease_dur = move $event.dhcp.lease_time?
