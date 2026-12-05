@@ -17,12 +17,14 @@ args:
       type: int
     - name: status_detail
       description: |
-        Describes the outcome. Defaults to the App Control policy decision:
-        audited for status 1 and blocked for status 2.
+        Describes a loaded image that no policy decided on. Without it, the
+        event reports an App Control policy decision: a block for status 2,
+        and for status 1 an audit, which let the file load although the
+        policy would have blocked it.
       type: string
       default: null
     - name: severity_id
-      description: The OCSF severity. Defaults to 2 (Low) for status 1 and 3 (Medium) for status 2.
+      description: The OCSF severity. Defaults to the severity of the Windows level.
       type: int
       default: null
 ---
@@ -34,19 +36,13 @@ $ocsf.activity_id = 3  // Start
 $ocsf.type_uid = 600203
 $ocsf.status_id = $status_id
 $ocsf.metadata.profiles = ["host", "security_control"]
-let $outcomes = {
-  "1": {
-    severity_id: 2,  // Low
-    status_detail: "Audited by App Control policy",
-  },
-  "2": {
-    severity_id: 3,  // Medium
-    status_detail: "Blocked by App Control policy",
-  },
+$ocsf.severity_id = $severity_id else $ocsf.severity_id
+if $status_detail != null {
+  $ocsf.status_detail = $status_detail
+} else {
+  $ocsf.action_id = 2 if $status_id == 2 else 1  // Denied or Allowed
+  $ocsf.disposition_id = 2 if $status_id == 2 else 15  // Blocked or Detected
 }
-let $outcome = $outcomes[$status_id.string()]
-$ocsf.severity_id = $severity_id else $outcome.severity_id
-$ocsf.status_detail = $status_detail else $outcome.status_detail
 // Code Integrity reports file names as device paths. App Control decisions
 // (3076/3077) name their fields with spaces, such as `File Name`, while other
 // events use names such as `FileNameBuffer`.
@@ -69,9 +65,18 @@ $ocsf.application = {
     ).int(),
   },
 }
-drop $windows.EventData.ProductName?, $windows.EventData["File Name"]?,
-  $windows.EventData["Requested Signing Level"]?,
-  $windows.EventData["Validated Signing Level"]?
+drop $windows.EventData.ProductName?
+// A field with spaces in its name stays in unmapped unless the mapping took
+// it, it repeats the mapped value, or it is null.
+if $windows.EventData["File Name"]? in [null, $ocsf.application.data.file_path] {
+  drop $windows.EventData["File Name"]?
+}
+if $windows.EventData["Requested Signing Level"]? == null or $windows.EventData["Requested Signing Level"]?.int() == $ocsf.application.data.requested_signing_level {
+  drop $windows.EventData["Requested Signing Level"]?
+}
+if $windows.EventData["Validated Signing Level"]? == null or $windows.EventData["Validated Signing Level"]?.int() == $ocsf.application.data.validated_signing_level {
+  drop $windows.EventData["Validated Signing Level"]?
+}
 // Events without an App Control policy decision, such as unsigned image loads
 // (3001/3037), name no policy, and an empty policy object would violate OCSF.
 // This stays a statement: an inline `if … else` would have to drop its fields
@@ -102,14 +107,17 @@ if (
       file: {type_id: 8},
     },
   }
-  drop $windows.EventData["Process Name"]?
+  if $windows.EventData["Process Name"]? in [null, $ocsf.actor.process.path] {
+    drop $windows.EventData["Process Name"]?
+  }
   $ocsf.actor.process.name = $ocsf.actor.process.path.split("\\")[-1]
   $ocsf.actor.process.file.name = $ocsf.actor.process.name
   $ocsf.actor.process.file.path = $ocsf.actor.process.path
   drop $windows.System.Execution?
 }
+// The policy ID and the file hashes stay in unmapped. The hashes are
+// Authenticode hashes of the signed content, not hashes of the file.
 drop $windows.EventData.FileNameLength?,
   $windows.EventData.ProcessNameLength?,
   $windows.EventData.RequestedPolicyLength?,
-  $windows.EventData.ValidatedPolicyLength?,
-  $windows.EventData.PolicyID?
+  $windows.EventData.ValidatedPolicyLength?

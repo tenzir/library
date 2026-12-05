@@ -1,5 +1,10 @@
 ---
-description: Successful Logon (EID 4624) → OCSF Authentication (3002, Logon)
+description: |
+  Successful Logon (EID 4624) → OCSF Authentication (3002, Logon).
+
+  `logon_process.name` is the name under which the process registered as a
+  logon process, such as `User32`, and `logon_process.file.name` is its
+  executable, such as `svchost.exe`. The two differ by design.
 args:
   positional:
     - name: windows
@@ -49,10 +54,11 @@ $ocsf.dst_endpoint = {hostname: $ocsf.device.hostname}
 // Local logons report neither an address nor a workstation.
 if $windows.EventData.IpAddress? != null or $windows.EventData.WorkstationName? != null {
   $ocsf.src_endpoint = {
-    ip: (move $windows.EventData.IpAddress).ip(),
+    ip: null,  // An IP address; see below.
     port: (move $windows.EventData.IpPort).int(),
     hostname: move $windows.EventData.WorkstationName,
   }
+  microsoft::windows::ocsf::endpoint_ip $windows.EventData.IpAddress?, $ocsf.src_endpoint
 }
 
 $ocsf.auth_protocol = move $windows.EventData.AuthenticationPackageName?
@@ -83,6 +89,8 @@ if $windows.EventData.ProcessName? not in [null, "", "-"] {
 // process, such as network logons, name the security package instead, such as
 // `Kerberos` or `NtLmSsp`. A process needs an identifier, so that name stays
 // under its original key; the package is the authentication protocol.
+// The registered name, such as `User32`, thus differs from the name of the
+// executable, such as `svchost.exe`, which stays in `logon_process.file`.
 if $windows.EventData.LogonProcessName? != null and $ocsf.actor?.process? != null {
   $ocsf.logon_process = {
     ...$ocsf.actor?.process?,

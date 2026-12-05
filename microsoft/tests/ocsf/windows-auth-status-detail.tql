@@ -1,0 +1,18 @@
+// NTLM (4776) and Kerberos (4768, 4769, 4771) failures name the reason for
+// their error code. Unknown codes and successes keep only the code.
+from_file f"{env("TENZIR_INPUTS")}/eid-47*.xml" {
+  read_all
+}
+win = data.parse_winlog()
+where win.System.EventID in [4768, 4769, 4771, 4776]
+codes = (
+  ["0x0", "0xC000006A", "0xc0000234", "0xC0000064", "0xC000FFFF"]
+    if win.System.EventID == 4776
+    else ["0x0", "0x6", "0x12", "0x18", "0x1F", "0x25", "0x99"]
+)
+unroll codes
+win.EventData.Status = codes
+microsoft::windows::ocsf::normalize win
+where not (metadata.event_code == "4771" and status_code == "0x0")
+select event_code = metadata.event_code, status_id, status_code, status_detail = status_detail?
+sort event_code, status_code

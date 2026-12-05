@@ -43,7 +43,7 @@ $event.ocsf.dst_endpoint = {
 }
 
 $event.ocsf.src_endpoint = {
-  ip: move $event.graph.ipAddress?,
+  ip: ip(move $event.graph.ipAddress?),
   location: {
     city: move $event.graph.location.city?,
     country: move $event.graph.location.countryOrRegion?,
@@ -54,12 +54,22 @@ if $event.graph.deviceDetail?.operatingSystem? != null {
   microsoft::graph::ocsf::os $event.graph.deviceDetail.operatingSystem, $event.ocsf.src_endpoint.os
 }
 
+// Microsoft names the codes 50072, 50074, 50125, 50140, and 50199
+// "…Interrupt": the sign-in paused for MFA enrollment, an MFA challenge, a
+// password reset registration, the "Keep me signed in" prompt, or a
+// confirmation of the app.
+// https://learn.microsoft.com/entra/identity-platform/reference-error-codes
 let $status_ids = {
   "0": 1,
+  "50072": 99,
+  "50074": 99,
+  "50125": 99,
+  "50140": 99,
+  "50199": 99,
 }
 $event.ocsf.status_id = $status_ids[$event.graph.status.errorCode.string()]? else 2
-if $event.ocsf.status_id == 2 {
-  $event.ocsf.severity_id = 2
+if $event.ocsf.status_id == 99 {
+  $event.ocsf.status = "Interrupted"
 }
 $event.ocsf.status_code = (move $event.graph.status.errorCode).string()
 $event.ocsf.status_detail = move $event.graph.status.failureReason?

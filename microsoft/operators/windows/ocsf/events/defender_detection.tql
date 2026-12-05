@@ -21,9 +21,10 @@ $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
 $ocsf.metadata.profiles = ["host", "security_control"]
 
 // Defender reports the threat severity as ID and name. Other carries the
-// name, or the ID without one.
+// name, or the ID without one. Without a threat severity, the Windows level
+// stays.
 $ocsf.severity_id = microsoft::$defender_severities[$windows.EventData["Severity ID"]?.string()]? else (
-  99 if $windows.EventData["Severity ID"]? not in [null, ""] else 0
+  99 if $windows.EventData["Severity ID"]? not in [null, ""] else $ocsf.severity_id
 )
 if $ocsf.severity_id == 99 {
   $ocsf.severity = $windows.EventData["Severity Name"]? else $windows.EventData["Severity ID"].string()
@@ -45,6 +46,27 @@ $ocsf.disposition_id = $dispositions[$windows.EventData["Action ID"]?]? else (
 )
 // Other carries the Defender action as its caption.
 $ocsf.disposition = $windows.EventData["Action Name"]? if $ocsf.disposition_id == 99 else null
+// The action that Defender took (1117) decides whether the threat could go on.
+let $action_ids = {
+  "1": 4,   // Clean → Modified
+  "2": 2,   // Quarantine → Denied
+  "3": 2,   // Remove → Denied
+  "6": 1,   // Allow → Allowed
+  "9": 3,   // No Action → Observed
+  "10": 2,  // Block → Denied
+}
+if $windows.System.EventID == 1117 and $windows.EventData["Action ID"]? != null {
+  $ocsf.action_id = $action_ids[$windows.EventData["Action ID"]]? else 99
+  if $ocsf.action_id == 99 {
+    $ocsf.action = $windows.EventData["Action Name"]?
+  }
+}
+// A detection (1116) reports the threat before any action.
+if $windows.System.EventID == 1116 {
+  $ocsf.action_id = 3  // Observed
+  $ocsf.disposition_id = 15  // Detected
+  $ocsf.disposition = null
+}
 drop $windows.EventData["Action ID"]?
 
 // The Defender platform reports its version.

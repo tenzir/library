@@ -1,5 +1,5 @@
 ---
-description: Kerberos Pre-Authentication Failed (EID 4771) → OCSF Authentication (3002, Authentication Ticket/Failure)
+description: Kerberos Pre-Authentication Failed (EID 4771) → OCSF Authentication (3002, Preauth/Failure)
 args:
   positional:
     - name: windows
@@ -14,12 +14,15 @@ args:
 
 $ocsf.category_uid = 3
 $ocsf.class_uid = 3002
-$ocsf.activity_id = 3  // Authentication Ticket (TGT request)
+$ocsf.activity_id = 6  // Preauth
 $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
 
 $ocsf.status_id = 2  // Failure — pre-auth always fails for this EID
-$ocsf.severity_id = 2  // Low
 $ocsf.status_code = move $windows.EventData.Status  // Kerberos error code (e.g. 0x18 = wrong password)
+// The failure reason that the error code stands for.
+if microsoft::$kerberos_errors[$ocsf.status_code.to_lower() else ""]? != null {
+  $ocsf.status_detail = microsoft::$kerberos_errors[$ocsf.status_code.to_lower()]
+}
 
 $ocsf.user = {
   uid: move $windows.EventData.TargetSid,
@@ -27,9 +30,10 @@ $ocsf.user = {
 }
 
 $ocsf.src_endpoint = {
-  ip: (move $windows.EventData.IpAddress).ip(),
+  ip: null,  // An IP address; see below.
   port: (move $windows.EventData.IpPort).int(),
 }
+microsoft::windows::ocsf::endpoint_ip $windows.EventData.IpAddress?, $ocsf.src_endpoint
 
 $ocsf.auth_protocol_id = 2
 $ocsf.service = {

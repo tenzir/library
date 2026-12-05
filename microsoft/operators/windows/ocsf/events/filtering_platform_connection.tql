@@ -1,0 +1,131 @@
+---
+description: |
+  Maps a Windows Filtering Platform event to OCSF Network Activity: a permitted
+  or blocked connection (5156, 5157), a dropped packet (5152), a permitted
+  listen (5154), or a permitted bind (5158).
+args:
+  positional:
+    - name: windows
+      type: field
+      description: The Windows event to map.
+    - name: ocsf
+      type: field
+      description: The field that receives the OCSF event.
+  named:
+    - name: activity_id
+      type: int
+      description: The OCSF Network Activity activity identifier.
+    - name: action_id
+      type: int
+      description: The OCSF action identifier.
+    - name: disposition_id
+      type: int
+      description: The OCSF disposition identifier.
+---
+
+@name = "ocsf.network_activity"
+$ocsf.category_uid = 4
+$ocsf.class_uid = 4001
+$ocsf.activity_id = $activity_id
+$ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
+// The firewall_rule object belongs to the security_control profile.
+$ocsf.metadata.profiles = ["host", "security_control"]
+// Windows logs permitted events as Audit Success and blocked or dropped ones
+// as Audit Failure. The permission is the decision of the filter, which the
+// action and disposition carry, and says nothing about whether the connection
+// succeeded, so a permitted event has an unknown status.
+$ocsf.action_id = $action_id
+$ocsf.disposition_id = $disposition_id
+microsoft::windows::ocsf::audit_status $windows, $ocsf
+if $ocsf.status_id == 1 {
+  $ocsf.status_id = 0  // Unknown
+}
+// Packet drops, listens, and binds (5152, 5154, 5158) spell the field
+// ProcessId, connections (5156, 5157) ProcessID.
+if $windows.EventData.ProcessId? != null and $windows.EventData.ProcessID? == null {
+  $windows.EventData.ProcessID = move $windows.EventData.ProcessId
+}
+// Direction renders as text, also in the language of the host for collectors
+// that render tokens, such as Winlogbeat on German Windows.
+let $directions = {Inbound: 1, Outbound: 2, Ausgehend: 2}
+let $protocols = {"1": "icmp", "6": "tcp", "17": "udp", "58": "ipv6-icmp"}
+$ocsf.connection_info = {
+  direction_id: $directions[$windows.EventData.Direction? else ""]? else 0,
+  protocol_num: int($windows.EventData.Protocol?),
+  protocol_name: $protocols[$windows.EventData.Protocol? else ""]?,
+}
+if $ocsf.connection_info.direction_id != 0 {
+  drop $windows.EventData.Direction
+}
+drop $windows.EventData.Protocol?
+// Windows names the initiator as the source, like OCSF: the remote peer of an
+// inbound connection and the local host of an outbound one, as verified on
+// Windows 11, although Microsoft's 5156 reference calls the source the local
+// address. A listen (5154) names only the local address that listens, which
+// is the destination of the connections it accepts, and a bind (5158) only
+// the local address that the process binds. The interface belongs to the
+// local endpoint.
+_source = {
+  ip: null,  // An IP address; see below.
+  port: int(move $windows.EventData.SourcePort?),
+}
+_dest = {
+  ip: null,  // An IP address; see below.
+  port: int(move $windows.EventData.DestPort?),
+}
+microsoft::windows::ocsf::endpoint_ip $windows.EventData.SourceAddress?, _source
+microsoft::windows::ocsf::endpoint_ip $windows.EventData.DestAddress?, _dest
+if $windows.System.EventID == 5154 {
+  $ocsf.dst_endpoint = move _source
+} else {
+  $ocsf.src_endpoint = move _source
+  if _dest.ip? != null or _dest.port? != null {
+    $ocsf.dst_endpoint = move _dest
+  }
+}
+drop _source?, _dest?
+if $windows.EventData.InterfaceIndex? != null {
+  if $ocsf.connection_info.direction_id == 1 or $windows.System.EventID == 5154 {
+    $ocsf.dst_endpoint.interface_uid = move $windows.EventData.InterfaceIndex
+  } else {
+    $ocsf.src_endpoint.interface_uid = move $windows.EventData.InterfaceIndex
+  }
+}
+// The process that sends or receives the connection. Windows names its image
+// by the device path, such as `\device\harddiskvolume2\windows\system32\svchost.exe`.
+// Windows writes the process ID as a decimal number; read a hexadecimal
+// rendering by its 0x prefix.
+if $windows.EventData.ProcessID? != null {
+  $ocsf.actor.process.pid = (
+    int($windows.EventData.ProcessID, base=16)
+      if $windows.EventData.ProcessID.starts_with("0x")
+      else int($windows.EventData.ProcessID)
+  )
+  drop $windows.EventData.ProcessID
+  if $windows.EventData.Application? != null {
+    $ocsf.actor.process.file = {
+      path: $windows.EventData.Application,
+      name: $windows.EventData.Application.split("\\")[-1],
+      type_id: 8,  // Executable File
+    }
+    drop $windows.EventData.Application
+  }
+}
+// The filter that permitted or blocked the connection. Windows names its
+// origin, such as the name of a firewall rule, or `Unknown`. A run-time filter
+// ID of 0 names no filter, such as for a bind, and stays in unmapped.
+if $windows.EventData.FilterRTID? not in [null, "0"] {
+  $ocsf.firewall_rule.uid = move $windows.EventData.FilterRTID
+  if $windows.EventData.FilterOrigin? not in [null, "Unknown"] {
+    $ocsf.firewall_rule.name = move $windows.EventData.FilterOrigin
+  }
+}
+// The remote user and machine are SIDs from IPsec authentication, which stay
+// in unmapped. The NULL SID means that the connection carries no such
+// identity.
+if $windows.EventData.RemoteUserID? == "S-1-0-0" {
+  drop $windows.EventData.RemoteUserID
+}
+if $windows.EventData.RemoteMachineID? == "S-1-0-0" {
+  drop $windows.EventData.RemoteMachineID
+}

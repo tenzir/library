@@ -14,9 +14,12 @@ args:
       description: The field that receives the canonical Windows Event Log record.
 ---
 
+let $guid = r"^\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}$"
+
 $windows = {fluent_bit: $input}
 if type_kind($windows.fluent_bit.System?) == "string" {
-  $windows.canonical = (move $windows.fluent_bit.System).parse_winlog()
+  microsoft::windows::adapters::xml $windows.fluent_bit.System, $windows.canonical
+  drop $windows.fluent_bit.System
 } else {
   $windows.canonical = {
     System: {
@@ -58,6 +61,27 @@ if type_kind($windows.fluent_bit.System?) == "string" {
   }
   if $windows.canonical.EventData.TargetProcessGUID? != null {
     $windows.canonical.EventData.TargetProcessGuid = move $windows.canonical.EventData.TargetProcessGUID
+  }
+  // Fluent Bit writes GUIDs, such as provider, activity, logon, and process
+  // GUIDs, in upper case, whereas Windows Event XML and Winlogbeat write them
+  // in lower case. Lower them, so that the identifiers of an event match for
+  // every collector. Other values, such as names, keep their case.
+  if $windows.canonical.System.Provider.Guid? != null {
+    $windows.canonical.System.Provider.Guid = $windows.canonical.System.Provider.Guid.to_lower()
+  }
+  if $windows.canonical.System.Correlation.ActivityID? != null {
+    $windows.canonical.System.Correlation.ActivityID = $windows.canonical.System.Correlation.ActivityID.to_lower()
+  }
+  if $windows.canonical.System.Correlation.RelatedActivityID? != null {
+    $windows.canonical.System.Correlation.RelatedActivityID = $windows.canonical.System.Correlation.RelatedActivityID.to_lower()
+  }
+  if type_kind($windows.canonical.EventData?) == "record" {
+    $windows.canonical.EventData = {
+      ...$windows.canonical.EventData,
+      ...collect_record($windows.canonical.EventData.entries()
+        .where(field => type_kind(field.value) == "string" and field.value.match_regex($guid))
+        .map(field => [field.key, field.value.to_lower()])),
+    }
   }
   // Fluent Bit labels the named UserData values from WMI EID 5861 as
   // EventData. Restore the section used by the native Windows event.

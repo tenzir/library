@@ -80,7 +80,7 @@ if (
 if type_kind($windows.nxlog.EventXML?) == "string" {
   // NXLog Enterprise Edition with `CaptureEventXML TRUE` delivers the event as
   // Windows renders it. NXLog's other fields repeat values of the XML.
-  $windows.canonical = (move $windows.nxlog.EventXML).parse_winlog()
+  microsoft::windows::adapters::xml $windows.nxlog.EventXML, $windows.canonical
   if $windows.canonical.RenderingInfo?.Message? == null {
     $windows.canonical.RenderingInfo.Message = $windows.nxlog.Message?
   }
@@ -139,8 +139,17 @@ if type_kind($windows.nxlog.EventXML?) == "string" {
       Message: move $windows.nxlog.Message?,
     },
   }
-  drop $windows.nxlog.TaskValue?, $windows.nxlog.ExecutionProcessID?,
-    $windows.nxlog.ExecutionThreadID?
+  // A fallback field stays in unmapped unless the record took it, repeats
+  // its value, or is null.
+  if $windows.nxlog.TaskValue? in [null, $windows.canonical.System.Task] {
+    drop $windows.nxlog.TaskValue?
+  }
+  if $windows.nxlog.ExecutionProcessID? in [null, $windows.canonical.System.Execution.ProcessID] {
+    drop $windows.nxlog.ExecutionProcessID?
+  }
+  if $windows.nxlog.ExecutionThreadID? in [null, $windows.canonical.System.Execution.ThreadID] {
+    drop $windows.nxlog.ExecutionThreadID?
+  }
   // NXLog writes the keywords mask as a signed 64-bit integer, such as
   // -9223372036854775808, whereas Windows writes it in hexadecimal, such as
   // 0x8000000000000000. Render the 16 nibbles of its two's complement without

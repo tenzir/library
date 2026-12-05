@@ -56,6 +56,12 @@ if $windows.EventData.ObjectGUID? != null {
   // Replica synchronization (4932/4933) identifies the replication session.
   $ocsf.entity.uid = move $windows.EventData.SessionID
 }
+// Directory service access (4662) names the object by its GUID, written as
+// `%{…}`. The GUID identifies the object like ObjectGUID of directory
+// service changes (5136, 5137), so it becomes the ID instead of the name.
+if $ocsf.entity.uid? == null and ($windows.EventData.ObjectName? else "").match_regex(r"^%\{[0-9A-Fa-f-]{36}\}$") {
+  $ocsf.entity.uid = (move $windows.EventData.ObjectName).slice(begin=1)
+}
 if $windows.EventData.ObjectName? != null {
   $ocsf.entity.name = move $windows.EventData.ObjectName
 } else if $windows.EventData.ObjectDN? != null {
@@ -103,7 +109,10 @@ if $windows.EventData.ObjectClass? != null {
 }
 if $windows.EventData.AttributeLDAPDisplayName? != null or $windows.EventData.ObjectValueName? != null {
   $ocsf.entity.data.attribute = move $windows.EventData.AttributeLDAPDisplayName? else $windows.EventData.ObjectValueName?
-  drop $windows.EventData.ObjectValueName?
+  // The value name stays in unmapped when the LDAP display name wins.
+  if $windows.EventData.ObjectValueName? in [null, $ocsf.entity.data.attribute] {
+    drop $windows.EventData.ObjectValueName?
+  }
 }
 if $windows.EventData.AttributeSyntaxOID? != null {
   $ocsf.entity.data.attribute_syntax_oid = move $windows.EventData.AttributeSyntaxOID

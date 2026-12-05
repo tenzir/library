@@ -1,0 +1,37 @@
+// Without a better source, the severity follows the Windows level: Critical
+// is Critical, Error is Medium, Warning is Low, and Information and Verbose
+// are Informational. Log Always states no severity, which stays Unknown.
+// Winlogbeat without the event XML reports the level as a text in the language
+// of the host.
+let $levels = [
+  {level: "1", name: "critical"},
+  {level: "2", name: "error"},
+  {level: "3", name: "warning"},
+  {level: "4", name: "information"},
+  {level: "5", name: "verbose"},
+  {level: "0", name: null},
+  {level: "2", name: "fehler"},
+  {level: "3", name: "warnung"},
+  {level: "4", name: "informationen"},
+]
+from {case: $levels}
+unroll case
+xml = f"<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='ExampleApp'/><EventID Qualifiers='0'>1000</EventID><Version>0</Version><Level>{case.level}</Level><Task>0</Task><Opcode>0</Opcode><Keywords>0x80000000000000</Keywords><TimeCreated SystemTime='2026-03-02T10:20:30.1000000Z'/><EventRecordID>7300</EventRecordID><Correlation/><Execution ProcessID='0' ThreadID='0'/><Channel>Application</Channel><Computer>ws07.example.com</Computer><Security/></System><EventData><Data>Nightly export finished</Data></EventData></Event>"
+winlogbeat = {
+  "@timestamp": "2026-03-02T10:20:30.100Z",
+  log: {level: case.name},
+  winlog: {
+    channel: "Application",
+    computer_name: "ws07.example.com",
+    event_id: "1000",
+    provider_name: "ExampleApp",
+    record_id: "7300",
+    event_data: {param1: "Nightly export finished"},
+  },
+}
+from_xml = xml
+microsoft::windows::ocsf::normalize from_xml, into=xml_ocsf
+microsoft::windows::ocsf::normalize winlogbeat, into=winlogbeat_ocsf
+select level = case.level,
+  xml = xml_ocsf.severity_id,
+  winlogbeat = winlogbeat_ocsf.severity_id if case.name != null else null
