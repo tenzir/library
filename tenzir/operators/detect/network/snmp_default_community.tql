@@ -22,6 +22,11 @@ description: |
     CVE-1999-0517 has the NVD CVSS 2.0 score 7.5 (High). A Zeek session
     counts as a set request when it has at least one.
 
+  A finding names CVE-1999-0517 only when the agent answered, which shows
+  that it accepts the community: a Zeek session with at least one response.
+  A Suricata request event doesn't show the answer, so its finding has no
+  vulnerability.
+
   Each request becomes one Detection Finding. To report a device only once,
   deduplicate the findings, for example with
   `deduplicate evidences[0].dst_endpoint.ip, create_timeout=1d`.
@@ -40,6 +45,8 @@ where (
 _community = unmapped?.community? else unmapped?.snmp?.community?
 _write = unmapped?.snmp?.pdu_type? == "set_request" or (unmapped?.set_requests? else 0) > 0
 _access = "set" if _write else "read"
+// Only an answer shows that the agent accepts the community.
+_answered = (unmapped?.get_responses? else 0) > 0
 // CVE-1999-0517: "An SNMP community name is the default (e.g. public), null,
 // or missing." Reads with `public` are Medium (CISA-ADP CVSS 3.1 5.9,
 // read-only access); writes and the read-write default `private` are High
@@ -83,7 +90,7 @@ this = {
       },
     ],
   },
-  vulnerabilities: [{cve: {uid: "CVE-1999-0517"}}],
+  ...({vulnerabilities: [{cve: {uid: "CVE-1999-0517"}}]} if _answered else {}),
   evidences: [{
     src_endpoint: src_endpoint,
     dst_endpoint: dst_endpoint,

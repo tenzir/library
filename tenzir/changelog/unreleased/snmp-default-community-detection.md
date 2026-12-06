@@ -10,6 +10,7 @@ The new operator `tenzir::detect::network::snmp_default_community` reports SNMP 
 
 - Read requests with `public` are Medium.
 - Set requests and any request with `private` are High.
+- A finding names CVE-1999-0517 only when a Zeek session shows that the agent answered.
 - It reads the Network Activity that `zeek::ocsf::normalize` and `suricata::ocsf::normalize` produce.
 
 ```tql
