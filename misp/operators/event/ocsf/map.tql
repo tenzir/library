@@ -15,12 +15,7 @@ let $threat_level = {
   "1": 4,  // High → High
   "2": 3,  // Medium → Medium
   "3": 2,  // Low → Low
-  "4": 1,  // Undefined → Informational
-}
-let $analysis_status = {
-  "0": 0,   // Initial → Unknown
-  "1": 99,  // Ongoing → Other
-  "2": 1,   // Completed → Success
+  "4": 0,  // Undefined → Unknown
 }
 let $type_ids = {
   "ip-dst": 1,
@@ -54,28 +49,25 @@ $ocsf = {}
 $ocsf.activity_id = 2
 $ocsf.category_uid = 5
 $ocsf.class_uid = 5021
-$ocsf.severity_id = 1
+// The threat level rates the indicators, not the inventory event, so it sets
+// only `osint.severity_id`.
+$ocsf.severity_id = 0
 $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
-$ocsf.severity_id = $threat_level[move $event.threat_level_id]? else 1
+$event._threat_level = $threat_level[$event.threat_level_id?]?
+if $event._threat_level != null {
+  drop $event.threat_level_id
+}
 // Context
+// The org that owns the MISP event, `Org`, has no OCSF attribute and stays in
+// `unmapped`.
 $ocsf.actor = {
   app_name: "Tenzir",
-  process: {
-    name: "MISP",
-  },
   user: {
     // Creator org of the MISP event.
     org: {
       name: move $event.Orgc.name?,
       uid: move $event.Orgc.uuid?,
     }
-  }
-}
-if $event.Org? != null {
-  // Org currently owning the MISP event.
-  $ocsf.actor.process.user.org = {
-    name: move $event.Org.name?,
-    uid: move $event.Org.uuid?,
   }
 }
 $ocsf.metadata = {
@@ -98,18 +90,17 @@ $ocsf.osint = $event.Attribute.map(x => {
   },
   desc: x.comment,
   external_uid: x.uuid,
-  severity_id: $ocsf.severity_id,
+  severity_id: $event._threat_level,
   // TODO: Figure out how to assign `null` if no tlp tag in the source.
   tlp: $event.Tag?.where(x => x.name.starts_with("tlp:"))[0]?.name?.slice(begin=4).to_upper(),
   type_id: $type_ids[x.type]? else 99,
   type: x.type if $type_ids[x.type]? == null,
   value: x.value,
 })
-$ocsf.status_id = $analysis_status[move $event.analysis]? else 0
+// The analysis state of the MISP event describes the analysts' work, not an
+// outcome, so it stays in `unmapped`.
+drop $event._threat_level
 drop $event.Attribute?
-// TODO: consider mapping the Galaxy in the future. For now, we drop
-// it because it is incredibly bulky.
-drop $event.Galaxy?
 // ------ Finalize --------
 
 @name = "ocsf.osint_inventory_info"

@@ -1,0 +1,54 @@
+---
+pre-compare: sort
+---
+
+// Invented UDM events; field names follow the Google SecOps UDM field list.
+// https://cloud.google.com/chronicle/docs/reference/udm-field-list
+// The security result sets the severity of every class and, outside findings,
+// the action and disposition. The network direction and the authentication
+// mechanism map when UDM states them.
+from {
+  metadata: {eventTimestamp: 2026-02-01T09:00:00Z, eventType: "NETWORK_CONNECTION", productLogId: "flow-block"},
+  principal: {ip: [192.0.2.30], port: 50000},
+  target: {ip: [198.51.100.30], port: 443},
+  network: {ipProtocol: "TCP", direction: "OUTBOUND"},
+  securityResult: [{action: ["BLOCK"], severity: "HIGH"}],
+}, {
+  metadata: {eventTimestamp: 2026-02-01T09:01:00Z, eventType: "NETWORK_CONNECTION", productLogId: "flow-broadcast"},
+  principal: {ip: [192.0.2.31], port: 68},
+  target: {ip: [192.0.2.255], port: 67},
+  network: {ipProtocol: "UDP", direction: "BROADCAST"},
+}, {
+  metadata: {eventTimestamp: 2026-02-01T09:02:00Z, eventType: "NETWORK_HTTP", productLogId: "http-quarantine"},
+  principal: {ip: [192.0.2.32]},
+  target: {ip: [198.51.100.32], url: "https://downloads.example/tool.zip"},
+  network: {http: {method: "GET", responseCode: 200}, direction: "INBOUND"},
+  securityResult: [{action: ["QUARANTINE"], severity: "MEDIUM"}],
+}, {
+  metadata: {eventTimestamp: 2026-02-01T09:03:00Z, eventType: "NETWORK_HTTP", productLogId: "http-modified"},
+  principal: {ip: [192.0.2.33]},
+  target: {ip: [198.51.100.33], url: "https://www.example/"},
+  network: {http: {method: "GET", responseCode: 200}},
+  securityResult: [{action: ["ALLOW_WITH_MODIFICATION"]}],
+}, {
+  metadata: {eventTimestamp: 2026-02-01T09:04:00Z, eventType: "USER_LOGIN", productLogId: "login-remote"},
+  principal: {ip: [192.0.2.34]},
+  target: {application: "rdp", user: {userid: "dave"}},
+  extensions: {auth: {mechanism: ["USERNAME_PASSWORD", "REMOTE_INTERACTIVE"]}},
+  securityResult: [{action: ["ALLOW"], severity: "LOW"}],
+}, {
+  metadata: {eventTimestamp: 2026-02-01T09:05:00Z, eventType: "USER_LOGIN", productLogId: "login-challenge"},
+  principal: {ip: [192.0.2.35]},
+  target: {application: "portal", user: {userid: "erin"}},
+  securityResult: [{action: ["CHALLENGE"]}],
+}, {
+  metadata: {eventTimestamp: 2026-02-01T09:06:00Z, eventType: "PROCESS_LAUNCH", productLogId: "process-info"},
+  principal: {hostname: "host.example"},
+  securityResult: [{severity: "INFORMATIONAL"}],
+}
+google::ocsf::from_udm
+this = ocsf_cast(this)
+select uid=metadata.original_event_uid, class_uid, severity_id, status_id?,
+  status?, action_id?, action?, disposition_id?, profiles=metadata.profiles?,
+  direction_id=connection_info?.direction_id?,
+  direction=connection_info?.direction?, logon_type_id?

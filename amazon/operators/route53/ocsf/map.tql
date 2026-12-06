@@ -46,8 +46,9 @@ if $event != null {
 
   $ocsf.category_uid = 4
   $ocsf.class_uid = 4003
-  $ocsf.severity_id = 1
-  $ocsf.activity_id = 1
+  $ocsf.severity_id = 0
+  // Each record holds both the query and its response.
+  $ocsf.activity_id = 6
   $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
 
   // --- OCSF: context attributes -----------------
@@ -78,7 +79,6 @@ if $event != null {
 
   $ocsf.time = move $event.query_timestamp?
   $ocsf.query_time = $ocsf.time
-  $ocsf.opcode_id = 0
 
   // --- OCSF: primary attributes -----------------
 
@@ -89,8 +89,6 @@ if $event != null {
   }
 
   if $event.has("answers") and $event.answers.length() > 0 {
-    $ocsf.activity_id = 2
-    $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
     $ocsf.answers = (move $event.answers).map(a => {
       rdata: string(a.Rdata),
       type: a.Type,
@@ -165,6 +163,11 @@ if $event != null {
       $ocsf.disposition = $event.firewall_rule_action
     }
     drop $event.firewall_rule_action
+    // A blocked query failed, also when DNS Firewall answers it with NODATA
+    // or an override record and NOERROR.
+    if $ocsf.action_id == 2 {
+      $ocsf.status_id = 2
+    }
     $ocsf.firewall_rule = {
       uid: move $event.firewall_rule_group_id?,
       match_details: [$event.firewall_domain_list_id] if $event.firewall_domain_list_id? != null,
@@ -184,7 +187,7 @@ if $event != null {
     category_uid: 0,
     class_uid: 0,
     activity_id: 0,
-    severity_id: 1,
+    severity_id: 0,
     type_uid: 0,
     status_id: 0,
     metadata: {

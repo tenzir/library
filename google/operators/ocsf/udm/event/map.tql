@@ -11,7 +11,16 @@ args:
 $event = {udm: $event, ocsf: {}}
 
 $event.ocsf.time = $event.udm.metadata.eventTimestamp? else $event.udm.metadata.collectedTimestamp?
-$event.ocsf.severity_id = 1
+// The severity comes only from the security result of the event.
+let $severity_ids = {
+  UNKNOWN_SEVERITY: 0,
+  INFORMATIONAL: 1,
+  LOW: 2,
+  MEDIUM: 3,
+  HIGH: 4,
+  CRITICAL: 5,
+}
+$event.ocsf.severity_id = $severity_ids[$event.udm.securityResult?[0]?.severity?]? else 0
 $event.ocsf.metadata = {
   product: {
     name: $event.udm.metadata.productName? else "Google SecOps UDM",
@@ -173,10 +182,9 @@ match ($event.udm.metadata.eventType? else "GENERIC_EVENT") {
       WIN_EXPIRED: 9,
     }
     $event.ocsf.activity_id = $dhcp_activity_ids[($event.udm.network?.dhcp?.type? else "").to_upper()]? else 0
-    if $event.ocsf.activity_id == 0 {
-      @name = "ocsf.network_activity"
-      $event.ocsf.class_uid = 4001
-      $event.ocsf.activity_id = 6
+    if $event.ocsf.activity_id == 0 and $event.udm.network?.dhcp?.type? != null {
+      $event.ocsf.activity_id = 99
+      $event.ocsf.activity_name = $event.udm.network?.dhcp?.type?
     }
   }
   "NETWORK_HTTP" => {
@@ -195,10 +203,9 @@ match ($event.udm.metadata.eventType? else "GENERIC_EVENT") {
       PATCH: 9,
     }
     $event.ocsf.activity_id = $http_activity_ids[($event.udm.network?.http?.method? else "").to_upper()]? else 0
-    if $event.ocsf.activity_id == 0 {
-      @name = "ocsf.network_activity"
-      $event.ocsf.class_uid = 4001
-      $event.ocsf.activity_id = 6
+    if $event.ocsf.activity_id == 0 and $event.udm.network?.http?.method? != null {
+      $event.ocsf.activity_id = 99
+      $event.ocsf.activity_name = $event.udm.network?.http?.method?
     }
   }
   "NETWORK_FTP" => {
@@ -220,10 +227,9 @@ match ($event.udm.metadata.eventType? else "GENERIC_EVENT") {
       RNTO: 5,
     }
     $event.ocsf.activity_id = $ftp_activity_ids[($event.udm.network?.ftp?.command? else "").to_upper()]? else 0
-    if $event.ocsf.activity_id == 0 {
-      @name = "ocsf.network_activity"
-      $event.ocsf.class_uid = 4001
-      $event.ocsf.activity_id = 6
+    if $event.ocsf.activity_id == 0 and $event.udm.network?.ftp?.command? != null {
+      $event.ocsf.activity_id = 99
+      $event.ocsf.activity_name = $event.udm.network?.ftp?.command?
     }
   }
   "NETWORK_SMTP" | "EMAIL_TRANSACTION" => {
@@ -288,23 +294,32 @@ match ($event.udm.metadata.eventType? else "GENERIC_EVENT") {
   }
 }
 
+if $event.ocsf.activity_id == 99 and $event.ocsf.activity_name? == null {
+  $event.ocsf.activity_name = $event.udm.metadata.eventType?
+}
 $event.ocsf.type_uid = $event.ocsf.class_uid * 100 + $event.ocsf.activity_id
 
+// An endpoint exists only when UDM describes the principal or the target.
 if $event.ocsf.category_uid in [4, 6] or $event.ocsf.class_uid == 3002 {
-  $event.ocsf.src_endpoint = {
-    ...$event.ocsf.src_endpoint?,
+  $event._src_endpoint = {
     hostname: $event.udm.principal?.hostname?,
     ip: ip($event.udm.principal?.ip?[0]?),
     port: $event.udm.principal?.port?,
     mac: $event.udm.principal?.mac?[0]?,
   }
-  $event.ocsf.dst_endpoint = {
-    ...$event.ocsf.dst_endpoint?,
+  if $event._src_endpoint.drop_null_fields() != {} {
+    $event.ocsf.src_endpoint = $event._src_endpoint
+  }
+  $event._dst_endpoint = {
     hostname: $event.udm.target?.hostname?,
     ip: ip($event.udm.target?.ip?[0]?),
     port: $event.udm.target?.port?,
     mac: $event.udm.target?.mac?[0]?,
   }
+  if $event._dst_endpoint.drop_null_fields() != {} {
+    $event.ocsf.dst_endpoint = $event._dst_endpoint
+  }
+  drop $event._src_endpoint, $event._dst_endpoint
 }
 
 if $event.ocsf.category_uid == 1 {
@@ -320,11 +335,13 @@ if ($event.ocsf.category_uid == 1 or $event.ocsf.category_uid == 3) and $event.u
   $event.ocsf.actor.user.name = $event.udm.principal.user.userDisplayName? else $event.udm.principal.user.userid?
   $event.ocsf.actor.user.uid = $event.udm.principal.user.userid?
 }
-if $event.udm.target?.user? != null {
+// Only these classes have a user, a group, or a file; elsewhere the UDM
+// fields stay in `unmapped`.
+if $event.udm.target?.user? != null and $event.ocsf.class_uid in [3001, 3002, 3005, 3006] {
   $event.ocsf.user.name = $event.udm.target.user.userDisplayName? else $event.udm.target.user.userid?
   $event.ocsf.user.uid = $event.udm.target.user.userid?
 }
-if $event.udm.target?.group? != null {
+if $event.udm.target?.group? != null and $event.ocsf.class_uid == 3006 {
   $event.ocsf.group.name = $event.udm.target.group.groupDisplayName?
   $event.ocsf.group.uid = $event.udm.target.group.productObjectId?
 }
@@ -362,7 +379,7 @@ if $event.udm.target?.process? != null {
   }
 }
 
-if $event.udm.target?.file? != null {
+if $event.udm.target?.file? != null and $event.ocsf.class_uid in [1001, 4002, 4008] {
   $event.ocsf.file.name = $event.udm.target.file.names?[0]?
   $event.ocsf.file.path = $event.udm.target.file.fullPath?
   $event.ocsf.file.size = $event.udm.target.file.size?
@@ -411,14 +428,84 @@ match $event.ocsf.class_uid {
     $event.ocsf.http_request.user_agent = $event.udm.network?.http?.userAgent?
     $event.ocsf.http_request.url.url_string = $event.udm.target?.url?
     $event.ocsf.http_response.code = $event.udm.network?.http?.responseCode?
+    $event.ocsf.status_id = 0
+    if $event.ocsf.http_response.code != null {
+      if $event.ocsf.http_response.code >= 100 and $event.ocsf.http_response.code < 400 {
+        $event.ocsf.status_id = 1
+      } else if $event.ocsf.http_response.code >= 400 and $event.ocsf.http_response.code < 600 {
+        $event.ocsf.status_id = 2
+      }
+    }
   }
   4003 => {
     $event.ocsf.query.hostname = $event.udm.network?.dns?.questions?[0]?.name? else $event.udm.target?.hostname?
+    // UDM gives the record type as its number, OCSF as its mnemonic. A type
+    // without a mnemonic here takes the generic form of RFC 3597, such as
+    // `TYPE65280`.
+    let $rr_types = {
+      "1": "A", "2": "NS", "5": "CNAME", "6": "SOA", "12": "PTR", "13": "HINFO",
+      "15": "MX", "16": "TXT", "17": "RP", "18": "AFSDB", "24": "SIG", "25": "KEY",
+      "28": "AAAA", "29": "LOC", "33": "SRV", "35": "NAPTR", "36": "KX",
+      "37": "CERT", "39": "DNAME", "42": "APL", "43": "DS", "44": "SSHFP",
+      "45": "IPSECKEY", "46": "RRSIG", "47": "NSEC", "48": "DNSKEY",
+      "49": "DHCID", "50": "NSEC3", "51": "NSEC3PARAM", "52": "TLSA",
+      "53": "SMIMEA", "55": "HIP", "59": "CDS", "60": "CDNSKEY",
+      "61": "OPENPGPKEY", "62": "CSYNC", "63": "ZONEMD", "64": "SVCB",
+      "65": "HTTPS", "99": "SPF", "108": "EUI48", "109": "EUI64", "249": "TKEY",
+      "250": "TSIG", "251": "IXFR", "252": "AXFR", "255": "ANY", "256": "URI",
+      "257": "CAA",
+    }
     $event.ocsf.query.type = $event.udm.network?.dns?.questions?[0]?.type?
+    if type_kind($event.ocsf.query.type) == "int" {
+      $event.ocsf.query.type = $rr_types[$event.ocsf.query.type.string()]? else f"TYPE{$event.ocsf.query.type}"
+    }
     $event.ocsf.rcode_id = $event.udm.network?.dns?.responseCode?
+    $event.ocsf.status_id = 0
+    if $event.ocsf.rcode_id != null {
+      $event.ocsf.status_id = 1 if $event.ocsf.rcode_id == 0 else 2
+      // The OCSF enum has no values 12-15 and none above 25.
+      if $event.ocsf.rcode_id > 25 or ($event.ocsf.rcode_id >= 12 and $event.ocsf.rcode_id <= 15) {
+        $event.ocsf.rcode = string($event.ocsf.rcode_id)
+        $event.ocsf.rcode_id = 99
+      }
+    }
   }
   3002 => {
     $event.ocsf.service.name = $event.udm.target?.application? else $event.udm.metadata.productName?
+    // For a login, the action of the security result is the outcome: UDM
+    // classifies ALLOW as "successful" and BLOCK and FAIL as "failed".
+    // https://cloud.google.com/chronicle/docs/reference/udm-field-list#securityresult.action
+    let $status_ids = {
+      ALLOW: 1,
+      ALLOW_WITH_MODIFICATION: 1,
+      BLOCK: 2,
+      FAIL: 2,
+    }
+    $event.ocsf.status_id = $status_ids[$event.udm.securityResult?[0]?.action?[0]?]? else 0
+    // A challenged logon is neither done nor failed yet.
+    if $event.udm.securityResult?[0]?.action?[0]? == "CHALLENGE" {
+      $event.ocsf.status_id = 99
+      $event.ocsf.status = "CHALLENGE"
+    }
+    // UDM names the logon type as an authentication mechanism.
+    let $logon_type_ids = {
+      INTERACTIVE: 2,
+      NETWORK: 3,
+      BATCH: 4,
+      SERVICE: 5,
+      UNLOCK: 7,
+      NETWORK_CLEAR_TEXT: 8,
+      NEW_CREDENTIALS: 9,
+      REMOTE_INTERACTIVE: 10,
+      CACHED_INTERACTIVE: 11,
+      CACHED_REMOTE_INTERACTIVE: 12,
+      CACHED_UNLOCK: 13,
+    }
+    $event.ocsf.logon_type_id = (
+      ($event.udm.extensions?.auth?.mechanism? else [])
+        .map(x => $logon_type_ids[x]?)
+        .where(x => x != null)[0]?
+    )
   }
   4004 => {
     $event.ocsf.lease_dur = $event.udm.network?.dhcp?.leaseTimeSeconds?
@@ -438,6 +525,43 @@ match $event.ocsf.class_uid {
   }
   _ => {}
 }
+// Outside findings, the action of the security result is the security
+// control's decision.
+let $security_actions = {
+  ALLOW: {action_id: 1, disposition_id: 1},
+  BLOCK: {action_id: 2, disposition_id: 2},
+  QUARANTINE: {action_id: 2, disposition_id: 3},
+  ALLOW_WITH_MODIFICATION: {action_id: 4, disposition_id: 1},
+  CHALLENGE: {action_id: 99, disposition_id: 23},
+}
+$event._security_action = $security_actions[$event.udm.securityResult?[0]?.action?[0]?]?
+if $event.ocsf.category_uid != 2 and $event._security_action != null {
+  $event.ocsf.metadata.profiles = ["security_control"]
+  $event.ocsf.action_id = $event._security_action.action_id
+  $event.ocsf.disposition_id = $event._security_action.disposition_id
+  if $event.ocsf.action_id == 99 {
+    $event.ocsf.action = $event.udm.securityResult[0].action[0]
+  }
+}
+drop $event._security_action
+// UDM states the direction of a connection relative to the observer.
+if $event.ocsf.class_uid in [4001, 4002, 4003, 4004, 4008] and $event.udm.network?.direction? != null {
+  match $event.udm.network.direction {
+    "INBOUND" => {
+      $event.ocsf.connection_info.direction_id = 1
+    }
+    "OUTBOUND" => {
+      $event.ocsf.connection_info.direction_id = 2
+    }
+    "UNKNOWN_DIRECTION" => {
+      $event.ocsf.connection_info.direction_id = 0
+    }
+    _ => {
+      $event.ocsf.connection_info.direction_id = 99
+      $event.ocsf.connection_info.direction = $event.udm.network.direction
+    }
+  }
+}
 if $event.ocsf.class_uid >= 2001 and $event.ocsf.class_uid <= 2004 {
   $event.ocsf.finding_info = {
     uid: $event.udm.securityResult?[0]?.ruleId? else $event.udm.metadata.productLogId?,
@@ -445,15 +569,6 @@ if $event.ocsf.class_uid >= 2001 and $event.ocsf.class_uid <= 2004 {
     desc: $event.udm.securityResult?[0]?.description? else $event.udm.metadata.description?,
   }
   $event.ocsf.message = $event.udm.securityResult?[0]?.summary? else $event.ocsf.message?
-  let $severity_ids = {
-    UNKNOWN_SEVERITY: 0,
-    INFORMATIONAL: 1,
-    LOW: 2,
-    MEDIUM: 3,
-    HIGH: 4,
-    CRITICAL: 5,
-  }
-  $event.ocsf.severity_id = $severity_ids[$event.udm.securityResult?[0]?.severity?]? else $event.ocsf.severity_id
 }
 if $event.ocsf.class_uid == 2002 {
   if $event.udm.extensions?.vulns?.vulnerabilities? != null {
@@ -480,6 +595,170 @@ if $event.ocsf.category_uid == 6 and $event.udm.target?.resource? != null {
     uid: $event.udm.target.resource.productObjectId?,
     type: $event.udm.target.resource.resourceSubtype? else $event.udm.target.resource.resourceType?,
   })]
+}
+
+// UDM fields without an OCSF attribute stay in `unmapped`. The mapping reads
+// only the first element of some lists, such as addresses and file names, so
+// a list with further elements stays whole.
+if $event.ocsf.class_uid != 0 {
+  $event.rest = $event.udm
+  drop $event.rest.metadata.eventTimestamp?, $event.rest.metadata.collectedTimestamp?,
+    $event.rest.metadata.productName?, $event.rest.metadata.vendorName?,
+    $event.rest.metadata.productVersion?, $event.rest.metadata.productLogId?,
+    $event.rest.metadata.description?, $event.rest.metadata.eventType?
+  if $event.ocsf.category_uid in [4, 6] or $event.ocsf.class_uid == 3002 {
+    drop $event.rest.principal.hostname?, $event.rest.principal.port?,
+      $event.rest.target.hostname?, $event.rest.target.port?
+    if $event.udm.principal?.ip?.length() == 1 {
+      drop $event.rest.principal.ip
+    }
+    if $event.udm.principal?.mac?.length() == 1 {
+      drop $event.rest.principal.mac
+    }
+    if $event.udm.target?.ip?.length() == 1 {
+      drop $event.rest.target.ip
+    }
+    if $event.udm.target?.mac?.length() == 1 {
+      drop $event.rest.target.mac
+    }
+  }
+  if $event.ocsf.category_uid == 1 {
+    drop $event.rest.principal.hostname?
+    if $event.udm.principal?.ip?.length() == 1 {
+      drop $event.rest.principal.ip
+    }
+    if $event.udm.principal?.mac?.length() == 1 {
+      drop $event.rest.principal.mac
+    }
+  }
+  if $event.ocsf.category_uid in [1, 3] {
+    drop $event.rest.principal.user.userDisplayName?, $event.rest.principal.user.userid?
+  }
+  if $event.ocsf.class_uid in [3001, 3002, 3005, 3006] {
+    drop $event.rest.target.user.userDisplayName?, $event.rest.target.user.userid?
+  }
+  if $event.ocsf.class_uid == 3006 {
+    drop $event.rest.target.group.groupDisplayName?, $event.rest.target.group.productObjectId?
+  }
+  if $event.ocsf.category_uid == 1 and $event.udm.principal?.process? != null {
+    if $event.ocsf.actor?.process?.pid? != null {
+      drop $event.rest.principal.process.pid
+    }
+    drop $event.rest.principal.process.commandLine?, $event.rest.principal.process.file.fullPath?
+    if $event.udm.principal.process.file?.names?.length() == 1 {
+      drop $event.rest.principal.process.file.names
+    }
+  }
+  if $event.ocsf.class_uid in [1005, 1007] and $event.udm.target?.process? != null {
+    if $event.ocsf.process?.pid? != null {
+      drop $event.rest.target.process.pid
+    }
+    if $event.ocsf.class_uid == 1007 {
+      drop $event.rest.target.process.commandLine?
+    } else {
+      drop $event.rest.target.process.file.sha256?
+    }
+    drop $event.rest.target.process.file.fullPath?
+    if $event.udm.target.process.file?.names?.length() == 1 {
+      drop $event.rest.target.process.file.names
+    }
+  }
+  if $event.ocsf.class_uid in [1001, 4002, 4008] {
+    drop $event.rest.target.file.fullPath?, $event.rest.target.file.size?,
+      $event.rest.target.file.createTime?, $event.rest.target.file.lastModificationTime?,
+      $event.rest.target.file.lastAccessTime?, $event.rest.target.file.sha256?
+    if $event.udm.target?.file?.names?.length() == 1 {
+      drop $event.rest.target.file.names
+    }
+  }
+  drop $event.rest.network.sentBytes?, $event.rest.network.receivedBytes?,
+    $event.rest.network.totalBytes?, $event.rest.network.sentPackets?,
+    $event.rest.network.receivedPackets?, $event.rest.network.sessionId?
+  if $event.udm.network?.ipProtocol? in ["ICMP", "TCP", "UDP"] {
+    drop $event.rest.network.ipProtocol
+  }
+  if $event.ocsf.connection_info?.direction_id? != null {
+    drop $event.rest.network.direction
+  }
+  match $event.ocsf.class_uid {
+    4002 => {
+      drop $event.rest.network.http.method?, $event.rest.network.http.userAgent?,
+        $event.rest.network.http.responseCode?, $event.rest.target.url?
+    }
+    4003 => {
+      drop $event.rest.network.dns.responseCode?
+      if $event.udm.network?.dns?.questions?.length() == 1 {
+        $event._question = $event.udm.network.dns.questions[0]
+        drop $event._question.name?, $event._question.type?
+        $event.rest.network.dns.questions = [$event._question] if $event._question != {} else null
+        drop $event._question
+      }
+    }
+    3002 => {
+      drop $event.rest.target.application?
+      if $event.udm.extensions?.auth?.mechanism?.length() == 1 and $event.ocsf.logon_type_id? != null {
+        drop $event.rest.extensions.auth.mechanism
+      }
+    }
+    4004 => {
+      drop $event.rest.network.dhcp.type?, $event.rest.network.dhcp.leaseTimeSeconds?
+    }
+    4008 => {
+      drop $event.rest.network.ftp.command?
+    }
+    4009 => {
+      drop $event.rest.network.email.from?, $event.rest.network.email.mailId?,
+        $event.rest.network.email.to?
+      if $event.udm.network?.email?.subject?.length() == 1 {
+        drop $event.rest.network.email.subject
+      }
+    }
+    _ => {}
+  }
+  if $event.ocsf.category_uid == 6 and $event.udm.target?.resource? != null {
+    drop $event.rest.target.resource.name?, $event.rest.target.resource.productObjectId?
+    if $event.udm.target.resource.resourceSubtype? != null {
+      drop $event.rest.target.resource.resourceSubtype
+    } else {
+      drop $event.rest.target.resource.resourceType?
+    }
+  }
+  // The first security result gives the severity and, outside findings, the
+  // action. Findings also take their rule and summary from it.
+  if $event.udm.securityResult?[0]? != null {
+    $event._result = $event.udm.securityResult[0]
+    // Severities outside the OCSF scale, such as ERROR, set no `severity_id`.
+    if $severity_ids[$event._result.severity?]? != null {
+      drop $event._result.severity
+    }
+    if $event.ocsf.action_id? != null or $event.ocsf.class_uid == 3002 and $event.ocsf.status_id? != 0 {
+      if $event._result.action?.length() == 1 {
+        drop $event._result.action
+      }
+    }
+    if $event.ocsf.category_uid == 2 {
+      drop $event._result.ruleId?, $event._result.ruleName?, $event._result.summary?,
+        $event._result.description?
+    }
+    $event.rest.securityResult = concatenate(
+      [$event._result] if $event._result != {} else [],
+      $event.udm.securityResult.slice(begin=1),
+    )
+    if $event.rest.securityResult == [] {
+      drop $event.rest.securityResult
+    }
+    drop $event._result
+  }
+  // Drop the containers that are empty now.
+  $event.rest = $event.rest.drop_null_fields()
+  replace $event.rest, what={}, with=null
+  $event.rest = $event.rest.drop_null_fields()
+  replace $event.rest, what={}, with=null
+  $event.rest = $event.rest.drop_null_fields()
+  replace $event.rest, what={}, with=null
+  if $event.rest != {} {
+    $event.ocsf.unmapped = $event.rest
+  }
 }
 
 if $event.ocsf.class_uid == 0 {

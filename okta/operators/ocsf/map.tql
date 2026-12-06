@@ -15,13 +15,32 @@ $ocsf = {}
 
 // Raw System Log input must pass through okta::read before OCSF mapping.
 
-let $severity_map = {
+// The risk level that Okta assessed, such as `{reasons=..., level=HIGH}`, wins
+// over the log severity, which maps like a syslog level. The risk text stays
+// in `unmapped` because it also gives the reasons.
+let $risk_levels = {
   HIGH: 4,
   MEDIUM: 3,
   LOW: 2,
 }
-$ocsf.severity_id = $severity_map[$event.debugContext.debugData.risk?]? else 1
-drop $event.debugContext.debugData.risk?
+let $severity_levels = {
+  DEBUG: 1,
+  INFO: 1,
+  WARN: 2,
+  ERROR: 3,
+}
+$ocsf.severity_id = $risk_levels[$event.debugContext?.debugData?.risk?.replace_regex(r"^.*\blevel=([A-Z]+)\b.*$", r"\1")]?
+// Newer events carry the risk only in the JSON of `logOnlySecurityData`,
+// which stays in `unmapped` because it also holds the behaviors.
+if $ocsf.severity_id == null and $event.debugContext?.debugData?.logOnlySecurityData? != null {
+  $ocsf.severity_id = $risk_levels[$event.debugContext.debugData.logOnlySecurityData.parse_json().risk?.level?]?
+}
+if $ocsf.severity_id == null {
+  $ocsf.severity_id = $severity_levels[$event.severity?]? else 0
+  if $ocsf.severity_id != 0 {
+    drop $event.severity
+  }
+}
 
 $ocsf.time = time(move $event.published)
 $ocsf.message = move $event.displayMessage
@@ -36,19 +55,18 @@ $ocsf.metadata = {
   },
   profiles: ["cloud"],
   version: "1.9.0",
-  loggers: [{
-    event_uid: move $event.uuid?,
-  }],
+  original_event_uid: move $event.uuid?,
 }
 
+// The origin and the authentication request ID stay in `unmapped`.
 $ocsf.http_request = {
-  uid: move $event.debugContext.debugData.requestId?,
-  url: {
-    path: move $event.debugContext.debugData.url?,
-    hostname: move $event.debugContext.debugData.authnRequestId? else $event.debugContext.debugData.origin?,
-  },
+  uid: move $event.debugContext?.debugData?.requestId?,
 }
-drop $event.debugContext.debugData.origin?
+if $event.debugContext?.debugData?.url? != null {
+  $ocsf.http_request.url = {
+    path: move $event.debugContext.debugData.url,
+  }
+}
 if $event.client.userAgent? != null {
   $ocsf.http_request.user_agent = move $event.client.userAgent.rawUserAgent?
 }
@@ -70,14 +88,17 @@ $ocsf.actor = {
     domain: $event.actor.alternateId?.split("@")[1]?,
     full_name: string(move $event.actor.displayName?),
     email_addr: move $event.actor.alternateId?,
-    type_id: $actor_type_id[$event.actor.type?]? else 99,
+    type_id: $actor_type_id[$event.actor.type?]? else (99 if $event.actor.type? != null else 0),
   },
   session: {
     uid: $event.authenticationContext.externalSessionId?,
     uid_alt: move $event.authenticationContext.rootSessionId?,
   },
 }
-drop $event.actor?
+if $ocsf.actor.user.type_id == 99 {
+  $ocsf.actor.user.type = $event.actor.type
+}
+drop $event.actor.type?
 
 let $device_type_map = {
   Computer: "Desktop",
@@ -87,18 +108,21 @@ let $device_type_map = {
 $ocsf.src_endpoint = {
   ip: move $event.client.ipAddress?,
   uid: move $event.client.id?,
-  type: $device_type_map[move $event.client.device?]?,
+  type: $device_type_map[$event.client.device?]?,
   domain: move $event.securityContext.domain?,
-  autonomous_system: {
-    number: move $event.securityContext.asNumber?,
-  },
-  owner: {
-    org: {
-      name: move $event.securityContext.asOrg?,
-    },
-  },
 }
-$ocsf.src_endpoint.location.isp = move $event.securityContext.isp?
+if $ocsf.src_endpoint.type != null {
+  drop $event.client.device
+}
+if $event.securityContext?.asNumber? != null or $event.securityContext?.asOrg? != null {
+  $ocsf.src_endpoint.autonomous_system = {
+    number: move $event.securityContext.asNumber?,
+    name: move $event.securityContext.asOrg?,
+  }
+}
+if $event.securityContext?.isp? != null {
+  $ocsf.src_endpoint.location.isp = move $event.securityContext.isp
+}
 if $event.client.geographicalContext? != null {
   $ocsf.src_endpoint.location = {
     ...$ocsf.src_endpoint.location?,
@@ -269,6 +293,11 @@ match $ocsf.metadata.event_code {
   }
 }
 
+// Name the Okta event type when no OCSF activity matches it.
+if $ocsf.activity_id == 99 {
+  $ocsf.activity_name = $ocsf.metadata.event_code
+}
+
 // The top-level device describes the client, not the Okta server. Findings
 // carry this endpoint inside their single evidence; Base Event has no endpoint.
 if $ocsf.class_uid in [3001, 3002, 3004, 3006, 6003, 2004] {
@@ -291,15 +320,12 @@ if $ocsf.class_uid in [3001, 3002, 3004, 3006, 6003, 2004] {
   }
 }
 
-drop $event.severity?
-drop $event.legacyEventType?
-drop $event.debugContext?.debugData?.threatSuspected?
-drop $event.debugContext?.debugData?.responseTime?
-drop $event.target?
-drop $event.client?
-drop $event.securityContext?
-drop $event.request?
-drop $event.transaction?
-drop $event.authenticationContext?
+// The class mappers read their entities from `target`, and the mapping above
+// read these values without moving them. Everything else stays in `unmapped`.
+if $ocsf.class_uid in [3001, 3002, 3004, 3006, 6003] {
+  drop $event.target?
+}
+drop $event.client?.userAgent?.os?,
+  $event.authenticationContext?.externalSessionId?
 
 $ocsf.unmapped = move $event

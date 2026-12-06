@@ -350,10 +350,26 @@ match ($event.ocsf.class_uid? else 0) {
   }
   4003 => {
     $event.udm.network.applicationProtocol = "DNS"
+    // OCSF gives the record type as its mnemonic, UDM as its number. The
+    // generic form of RFC 3597, such as `TYPE65280`, carries the number.
+    let $rr_types = {
+      A: 1, NS: 2, CNAME: 5, SOA: 6, PTR: 12, HINFO: 13, MX: 15, TXT: 16, RP: 17,
+      AFSDB: 18, SIG: 24, KEY: 25, AAAA: 28, LOC: 29, SRV: 33, NAPTR: 35, KX: 36,
+      CERT: 37, DNAME: 39, APL: 42, DS: 43, SSHFP: 44, IPSECKEY: 45, RRSIG: 46,
+      NSEC: 47, DNSKEY: 48, DHCID: 49, NSEC3: 50, NSEC3PARAM: 51, TLSA: 52,
+      SMIMEA: 53, HIP: 55, CDS: 59, CDNSKEY: 60, OPENPGPKEY: 61, CSYNC: 62,
+      ZONEMD: 63, SVCB: 64, HTTPS: 65, SPF: 99, EUI48: 108, EUI64: 109,
+      TKEY: 249, TSIG: 250, IXFR: 251, AXFR: 252, ANY: 255, URI: 256, CAA: 257,
+    }
     if $event.ocsf.query?.hostname? != null {
       $event.udm.network.dns.questions = [drop_null_fields({
         name: $event.ocsf.query.hostname,
-        type: $event.ocsf.query.type?,
+        type: (
+          $rr_types[$event.ocsf.query.type?.to_upper()]?
+          else $event.ocsf.query.type.slice(begin=4).int()
+            if $event.ocsf.query.type?.to_upper().match_regex("^TYPE[0-9]+$") == true
+          else null
+        ),
       })]
       $event.udm.target.hostname = $event.ocsf.query.hostname
     }
@@ -416,6 +432,32 @@ if (($event.ocsf.class_uid? else 0) >= 2001 and ($event.ocsf.class_uid? else 0) 
     severity: $severities[$event.ocsf.severity_id?.string()]? else "INFORMATIONAL",
     actionDetails: $event.ocsf.action? else $event.ocsf.disposition?,
   })]
+}
+
+// The security decision becomes the action of the security result. An
+// authentication without one states its outcome instead, like UDM logins.
+let $security_actions = {
+  "1": "ALLOW",
+  "2": "BLOCK",
+  "4": "ALLOW_WITH_MODIFICATION",
+}
+$event.security_action = (
+  "QUARANTINE" if $event.ocsf.action_id? == 2 and $event.ocsf.disposition_id? == 3
+  else "CHALLENGE" if $event.ocsf.disposition_id? == 23 or $event.ocsf.action? == "CHALLENGE"
+  else $security_actions[$event.ocsf.action_id?.string()]?
+)
+if $event.security_action == null and $event.ocsf.class_uid? == 3002 {
+  $event.security_action = (
+    "ALLOW" if $event.ocsf.status_id? == 1
+    else "BLOCK" if $event.ocsf.status_id? == 2
+    else "CHALLENGE" if $event.ocsf.status? == "CHALLENGE"
+  )
+}
+if $event.security_action != null {
+  $event.udm.securityResult = concatenate(
+    [{...($event.udm.securityResult?[0]? else {}), action: [$event.security_action]}],
+    ($event.udm.securityResult? else []).slice(begin=1),
+  )
 }
 
 if $event.ocsf.vulnerabilities? != null {
