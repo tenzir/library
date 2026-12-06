@@ -12,8 +12,8 @@ description: |
   ```
 
   A Syslog `severity` in the record, as `read_syslog` writes it, sets
-  `severity_id`; without one, the severity is Unknown because the message body
-  states none. Other fields of the record stay in `unmapped`.
+  `severity_id` and `metadata.log_level`; without one, the severity is Unknown
+  because the message body states none. Other fields of the record stay in `unmapped`.
 
   Callers that need to inspect or enrich the structured BIND event use
   `named::parse` and `named::ocsf::map` instead.
@@ -41,7 +41,8 @@ $into.ocsf.raw_data = $into.source.message
 $into.ocsf.raw_data_size = $into.source.message?.length_bytes()
 drop $into.source.time?, $into.source.message?
 // The message body states no severity, but a Syslog carrier, such as the
-// output of `read_syslog`, does. Its level maps like every syslog level.
+// output of `read_syslog`, does. Its level maps like every syslog level and
+// is the level that the event was logged at.
 let $syslog_severities = {
   "0": 5, emerg: 5, emergency: 5,
   "1": 5, alert: 5,
@@ -53,6 +54,7 @@ let $syslog_severities = {
   "7": 1, debug: 1,
 }
 if $syslog_severities[$into.source.severity?.string().to_lower()]? != null {
+  $into.ocsf.metadata.log_level = $into.source.severity.string()
   $into.ocsf.severity_id = $syslog_severities[(move $into.source.severity).string().to_lower()]
 }
 $into.ocsf.unmapped = {
