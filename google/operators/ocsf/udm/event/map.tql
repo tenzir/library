@@ -299,21 +299,27 @@ if $event.ocsf.activity_id == 99 and $event.ocsf.activity_name? == null {
 }
 $event.ocsf.type_uid = $event.ocsf.class_uid * 100 + $event.ocsf.activity_id
 
+// An endpoint exists only when UDM describes the principal or the target.
 if $event.ocsf.category_uid in [4, 6] or $event.ocsf.class_uid == 3002 {
-  $event.ocsf.src_endpoint = {
-    ...$event.ocsf.src_endpoint?,
+  $event._src_endpoint = {
     hostname: $event.udm.principal?.hostname?,
     ip: ip($event.udm.principal?.ip?[0]?),
     port: $event.udm.principal?.port?,
     mac: $event.udm.principal?.mac?[0]?,
   }
-  $event.ocsf.dst_endpoint = {
-    ...$event.ocsf.dst_endpoint?,
+  if $event._src_endpoint.drop_null_fields() != {} {
+    $event.ocsf.src_endpoint = $event._src_endpoint
+  }
+  $event._dst_endpoint = {
     hostname: $event.udm.target?.hostname?,
     ip: ip($event.udm.target?.ip?[0]?),
     port: $event.udm.target?.port?,
     mac: $event.udm.target?.mac?[0]?,
   }
+  if $event._dst_endpoint.drop_null_fields() != {} {
+    $event.ocsf.dst_endpoint = $event._dst_endpoint
+  }
+  drop $event._src_endpoint, $event._dst_endpoint
 }
 
 if $event.ocsf.category_uid == 1 {
@@ -466,6 +472,9 @@ match $event.ocsf.class_uid {
   }
   3002 => {
     $event.ocsf.service.name = $event.udm.target?.application? else $event.udm.metadata.productName?
+    // For a login, the action of the security result is the outcome: UDM
+    // classifies ALLOW as "successful" and BLOCK and FAIL as "failed".
+    // https://cloud.google.com/chronicle/docs/reference/udm-field-list#securityresult.action
     let $status_ids = {
       ALLOW: 1,
       ALLOW_WITH_MODIFICATION: 1,
