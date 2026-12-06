@@ -7,7 +7,7 @@ description: |
 
   Kunai emits `detection` only when a rule matched. A match makes the event an
   alert in the Security Control profile: Kunai observed the activity and
-  detected it. The rule severity of 0 to 10 maps to OCSF severity, and ATT&CK
+  detected it. A rule severity of 1 to 10 maps to OCSF severity, and ATT&CK
   identifiers map to `attacks`. The rule names, tags, and actions have no OCSF
   attribute and stay in the source event.
 args:
@@ -42,7 +42,8 @@ if $kunai.detection? != null {
   // Kunai observed the activity and detected it without intervening.
   $ocsf.action_id = 3
   $ocsf.disposition_id = 15
-  // Rule severities range from 0 to 10.
+  // Rule severities range from 1 to 10. Kunai sums the severities of the
+  // matching rules and writes 0 for a rule without one, so 0 states none.
   match $kunai.detection.severity? {
     9 | 10 => {
       $ocsf.severity_id = 5
@@ -56,15 +57,14 @@ if $kunai.detection? != null {
     1 | 2 | 3 => {
       $ocsf.severity_id = 2
     }
-    0 => {
-      $ocsf.severity_id = 1
-    }
     // A detection without a severity in the rule range states none.
     _ => {
       $ocsf.severity_id = 0
     }
   }
-  drop $kunai.detection.severity?
+  if $ocsf.severity_id != 0 {
+    drop $kunai.detection.severity?
+  }
   // Rules reference techniques (`T1059`), sub-techniques (`T1059.004`), and
   // tactics (`TA0002`).
   $ocsf.attacks = (move $kunai.detection.attack?).map(id => id.to_upper()).map(id => {
