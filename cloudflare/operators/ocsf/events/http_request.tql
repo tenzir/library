@@ -18,14 +18,8 @@ args:
 
 // --- OCSF: occurrence attributes --------------
 
-// Logpush writes Unix nanoseconds unless a job asks for RFC 3339, which JSON
-// parsing already turns into a time value.
 $ocsf.time = move $cloudflare.EdgeStartTimestamp?
 $ocsf.end_time = move $cloudflare.EdgeEndTimestamp?
-if $ocsf.time.type_kind() == "int" {
-  $ocsf.time = $ocsf.time.nanoseconds().from_epoch()
-  $ocsf.end_time = $ocsf.end_time.nanoseconds().from_epoch()
-}
 $ocsf.start_time = $ocsf.time
 $ocsf.duration = int(($ocsf.end_time - $ocsf.start_time) / 1ms)
 
@@ -38,13 +32,13 @@ $ocsf.http_request.length = move $cloudflare.ClientRequestBytes?
 $ocsf.http_request.http_headers = [
   ...$cloudflare.RequestHeaders?.keys().map(name => {
     name: name,
-    value: $cloudflare.RequestHeaders[name],
+    value: string($cloudflare.RequestHeaders[name]),
   }) else [],
   {name: "X-Requested-With", value: move $cloudflare.ClientXRequestedWith?},
 ].where(header => header.value != null)
 $ocsf.http_cookies = $cloudflare.Cookies?.keys().map(name => {
   name: name,
-  value: $cloudflare.Cookies[name],
+  value: string($cloudflare.Cookies[name]),
 })
 drop $cloudflare.RequestHeaders?, $cloudflare.Cookies?
 
@@ -58,7 +52,7 @@ if $ocsf.http_response != null {
     latency: move $cloudflare.EdgeTimeToFirstByteMs?,
     http_headers: $cloudflare.ResponseHeaders?.keys().map(name => {
       name: name,
-      value: $cloudflare.ResponseHeaders[name],
+      value: string($cloudflare.ResponseHeaders[name]),
     }),
   }
   drop $cloudflare.ResponseHeaders?
@@ -110,7 +104,7 @@ drop $cloudflare.JA4?
 
 // --- OCSF: origin (destination) ---------------
 
-$ocsf.dst_endpoint = {ip: ip($cloudflare.OriginIP?)} if $cloudflare.OriginIP? != null
+$ocsf.dst_endpoint = {ip: $cloudflare.OriginIP?} if $cloudflare.OriginIP? != null
 drop $cloudflare.OriginIP?
 if $ocsf.proxy_http_response != null {
   $ocsf.proxy_http_response = {

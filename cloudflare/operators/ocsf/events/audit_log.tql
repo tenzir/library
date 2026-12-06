@@ -29,10 +29,7 @@ $ocsf.activity_name = $cloudflare.ActionType if $ocsf.activity_id == 99
 
 // --- OCSF: occurrence attributes --------------
 
-// Logpush writes Unix nanoseconds unless a job asks for RFC 3339, which JSON
-// parsing already turns into a time value, as does the API.
 $ocsf.time = move $cloudflare.ActionTimestamp?
-$ocsf.time = $ocsf.time.nanoseconds().from_epoch() if $ocsf.time.type_kind() == "int" else $ocsf.time
 
 // --- OCSF: context attributes -----------------
 
@@ -75,7 +72,7 @@ if $cloudflare.ActorID? != null or $cloudflare.ActorEmail? != null {
 }
 $ocsf.src_endpoint = {
   name: $ocsf.actor.app_name,
-  ip: ip(move $cloudflare.ActorIPAddress?),
+  ip: move $cloudflare.ActorIPAddress?,
 }
 
 // The Ray ID of the API call identifies the request. OCSF requires a request
@@ -103,21 +100,25 @@ $ocsf.api = {
 // when the description names the operation.
 drop $cloudflare.ActionDescription?, $cloudflare.ActionType?,
   $cloudflare.ResourceProduct?, $cloudflare.ResourceResponse?,
-  $cloudflare.ActorTokenDetails.id?, $cloudflare.ActorTokenDetails.name?
+  $cloudflare.ActorTokenDetails?.id?, $cloudflare.ActorTokenDetails?.name?
 if $cloudflare.Raw?.cf_ray_id? != null or $cloudflare.ResourceRequest? == null {
   drop $cloudflare.ResourceRequest?
 }
 
 // The request URI carries the path and the query string. OCSF requires a
-// response to have a status code.
-$ocsf.http_request = {
-  http_method: move $cloudflare.Raw.method?,
-  user_agent: move $cloudflare.Raw.user_agent?,
-  uid: move $cloudflare.Raw.cf_ray_id?,
-  url: {
-    path: $cloudflare.Raw.uri.split("?", max=1)[0],
-    query_string: $cloudflare.Raw.uri.split("?", max=1)[1]?,
-  } if $cloudflare.Raw?.uri? != null,
+// response to have a status code. A record without the recorded API call has
+// neither.
+$ocsf.http_request = null
+if $cloudflare.Raw? != null {
+  $ocsf.http_request = {
+    http_method: move $cloudflare.Raw.method?,
+    user_agent: move $cloudflare.Raw.user_agent?,
+    uid: move $cloudflare.Raw.cf_ray_id?,
+    url: {
+      path: $cloudflare.Raw.uri.split("?", max=1)[0],
+      query_string: $cloudflare.Raw.uri.split("?", max=1)[1]?,
+    } if $cloudflare.Raw?.uri? != null,
+  }
 }
 drop $cloudflare.Raw?.uri?
 $ocsf.http_response = {code: $cloudflare.Raw.status_code?} if $cloudflare.Raw?.status_code? != null
