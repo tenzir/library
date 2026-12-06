@@ -13,6 +13,11 @@ description: |
   A `null` event, which is what the parser yields for a message template it
   does not model, becomes an OCSF Base Event.
 
+  The operator converts times, IP addresses, ports, and counts itself, so the
+  source event can hold them as typed values or as text, as any reader
+  delivers them. A value that fails to convert warns and keeps its text in
+  `unmapped`, under its flattened source field name such as `source.port`.
+
   For a staged pipeline, add the context that the message body lacks, such as
   `time` and `hostname` from the Syslog envelope, between `openssh::parse` and
   this operator. See the staged example for the full flow.
@@ -36,6 +41,77 @@ let $status_ids = {
   failure: 2,
 }
 
+// --- Types ------------------------------------
+
+// Readers deliver values as text, typed, or inferred from text. The mapping
+// converts what OCSF types as a time, IP address, or number, and makes strings
+// of what lands in an OCSF string attribute. `-` and an empty value mean "no
+// value". Another value that fails to convert warns and keeps its source text
+// in `unmapped`, so `$ocsf` holds the source values until OCSF replaces it.
+let $none = ["", "-"]
+$ocsf = drop_null_fields({
+  time: $openssh.time?, start_time: $openssh.start_time?, end_time: $openssh.end_time?,
+  duration: $openssh.duration?, count: $openssh.count?, raw_data_size: $openssh.raw_data_size?,
+  bytes_sent: $openssh.bytes_sent?, bytes_received: $openssh.bytes_received?,
+  "source.port": $openssh.source?.port?, "destination.port": $openssh.destination?.port?,
+  "syslog.timestamp": $openssh.syslog?.timestamp?, "syslog.severity": $openssh.syslog?.severity?,
+  "syslog.process_id": $openssh.syslog?.process_id?, "session.time": $openssh.session?.time?,
+  "session.expiration_time": $openssh.session?.expiration_time?,
+})
+$openssh.time = time($openssh.time?) if $openssh.time? not in $none
+$openssh.start_time = time($openssh.start_time?) if $openssh.start_time? not in $none
+$openssh.end_time = time($openssh.end_time?) if $openssh.end_time? not in $none
+$openssh.duration = int($openssh.duration?) if $openssh.duration? not in $none
+$openssh.count = int($openssh.count?) if $openssh.count? not in $none
+$openssh.raw_data_size = int($openssh.raw_data_size?) if $openssh.raw_data_size? not in $none
+$openssh.bytes_sent = int($openssh.bytes_sent?) if $openssh.bytes_sent? not in $none
+$openssh.bytes_received = int($openssh.bytes_received?) if $openssh.bytes_received? not in $none
+$openssh.hostname = string($openssh.hostname? else $openssh.syslog?.hostname?)
+$openssh.source_hostname = string($openssh.source_hostname?)
+$openssh.method = string($openssh.method?)
+$openssh.network_reason = string($openssh.network_reason?)
+$openssh.disconnect_reason = string($openssh.disconnect_reason?)
+$openssh.certificate_error = string($openssh.certificate_error?)
+$openssh.certificate_id = string($openssh.certificate_id?)
+$openssh.raw_data = string($openssh.raw_data?)
+if $openssh.user?.type_kind() == "record" {
+  $openssh.user.name = string($openssh.user.name?)
+  $openssh.user.uid = string($openssh.user.uid?)
+}
+if $openssh.session?.type_kind() == "record" {
+  $openssh.session.time = time($openssh.session.time?) if $openssh.session.time? not in $none
+  $openssh.session.expiration_time = time($openssh.session.expiration_time?) if $openssh.session.expiration_time? not in $none
+  $openssh.session.terminal = string($openssh.session.terminal?)
+}
+if $openssh.syslog?.type_kind() == "record" {
+  $openssh.syslog.timestamp = time($openssh.syslog.timestamp?) if $openssh.syslog.timestamp? not in $none
+  $openssh.syslog.severity = int($openssh.syslog.severity?) if $openssh.syslog.severity? not in $none
+  $openssh.syslog.process_id = int($openssh.syslog.process_id?) if $openssh.syslog.process_id? not in $none
+  $openssh.syslog.app_name = string($openssh.syslog.app_name?)
+  $openssh.syslog.machine_id = string($openssh.syslog.machine_id?)
+  $openssh.syslog.message_id = string($openssh.syslog.message_id?)
+  $openssh.syslog.provider = string($openssh.syslog.provider?)
+  $openssh.syslog.format = string($openssh.syslog.format?)
+  $openssh.syslog.message = string($openssh.syslog.message?)
+}
+// An address holds an IP address, possibly with a zone ID that the `ip` type
+// cannot hold, or a host name. A destination host name stays unmapped.
+if $openssh.source?.type_kind() == "record" {
+  $openssh.source.port = int($openssh.source.port?) if $openssh.source.port? not in $none
+  $openssh.source_hostname = $openssh.source_hostname else ($openssh.source.ip
+    if ip(string($openssh.source.ip?).split("%")[0]?) == null and $openssh.source.ip? not in $none)
+  $openssh.source.ip = ip(string($openssh.source.ip?).split("%")[0]?)
+}
+if $openssh.destination?.type_kind() == "record" {
+  $openssh.destination.port = int($openssh.destination.port?) if $openssh.destination.port? not in $none
+  $openssh.destination_hostname = ($openssh.destination.ip
+    if ip(string($openssh.destination.ip?).split("%")[0]?) == null and $openssh.destination.ip? not in $none)
+  $openssh.destination.ip = ip(string($openssh.destination.ip?).split("%")[0]?)
+}
+$openssh._failed = flatten($openssh)
+$openssh._failed = $ocsf.entries().where(e => e.value not in $none
+  and $openssh._failed.get(e.key, null) == null).collect_record()
+
 // --- OCSF: shared attributes ------------------
 
 // Syslog writes at most microseconds. Rounding to them undoes the
@@ -43,11 +119,11 @@ let $status_ids = {
 // fractions; remove it once every supported version parses times exactly
 // (Linear TNZ-2181).
 $ocsf = {
-  time: (move $openssh.time? else $openssh.syslog?.timestamp?).round(1us),
-  start_time: (move $openssh.start_time?).round(1us),
-  end_time: (move $openssh.end_time?).round(1us),
-  duration: move $openssh.duration?,
-  count: move $openssh.count?,
+  time: (move $openssh.time else $openssh.syslog?.timestamp?).round(1us),
+  start_time: (move $openssh.start_time).round(1us),
+  end_time: (move $openssh.end_time).round(1us),
+  duration: move $openssh.duration,
+  count: move $openssh.count,
   severity_id: 0,
   metadata: {
     version: "1.10.0",
@@ -62,7 +138,6 @@ if $openssh.raw_data? != null {
   $ocsf.raw_data = move $openssh.raw_data
   $ocsf.raw_data_size = move $openssh.raw_data_size
 }
-$openssh.hostname = move $openssh.hostname? else $openssh.syslog?.hostname?
 if $openssh.hostname? != null {
   $ocsf.device = {hostname: $openssh.hostname, type_id: 0}
 }
@@ -264,5 +339,5 @@ if $ocsf.class_uid == 3002 {
 
 $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
 drop $openssh.category?, $openssh.hostname?
-$openssh = drop_null_fields($openssh)
-$ocsf.unmapped = move $openssh
+$ocsf.unmapped = move $openssh._failed
+$ocsf.unmapped = {...drop_null_fields(move $openssh), ...$ocsf.unmapped}
