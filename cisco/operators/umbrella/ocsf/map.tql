@@ -1,5 +1,10 @@
 ---
-description: Maps a structured Cisco Umbrella event to OCSF 1.9.
+description: |
+  Maps a structured Cisco Umbrella event to OCSF 1.9.
+
+  The operator converts times and IP addresses itself, so the source event can
+  hold them as typed values or as text, as any reader delivers them. A time
+  that fails to convert warns and keeps its text in `unmapped`.
 args:
   positional:
     - name: event
@@ -10,6 +15,28 @@ args:
       description: The field that receives the OCSF event.
 ---
 
+// --- Types ------------------------------------
+
+// Readers deliver values as text, typed, or inferred from text. The mapping
+// converts what OCSF types as a time or an IP address, and makes strings of
+// what lands in an OCSF string attribute. An empty value means "no value".
+// Another time that fails to convert warns and keeps its source text in
+// `unmapped`, so `$ocsf` holds the source values until OCSF replaces it.
+let $none = [""]
+$ocsf = drop_null_fields({timestamp: $event.timestamp?})
+$event.timestamp = time($event.timestamp?) if $event.timestamp? not in $none
+$event.organization_id = string($event.organization_id?)
+$event.domain = string($event.domain?)
+$event.query_type = string($event.query_type?)
+$event.response_code = string($event.response_code?)
+$event.action = string($event.action?)
+// Umbrella logs these fields as IP addresses only.
+$event.internal_ip = ip($event.internal_ip?)
+$event.external_ip = ip($event.external_ip?)
+$event._failed = $ocsf.entries().where(e => e.value not in $none
+  and $event.get(e.key, null) == null).collect_record()
+
+// --- OCSF -------------------------------------
 
 $ocsf = {}
 
@@ -35,4 +62,5 @@ match @name {
 
 
 
-$ocsf.unmapped = move $event
+$ocsf.unmapped = move $event._failed
+$ocsf.unmapped = {...drop_null_fields(move $event), ...$ocsf.unmapped}
