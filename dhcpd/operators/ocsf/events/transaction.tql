@@ -47,7 +47,7 @@ $ocsf = {
   category_uid: 4,
   class_uid: 4004,
   activity_id: $activity_ids.get($event.message_type.to_lower(), 99),
-  severity_id: 1,
+  severity_id: 0,
   metadata: {
     version: "1.9.0",
     log_name: "dhcpd",
@@ -68,6 +68,7 @@ $ocsf = {
     hostname: move $event.client?.hostname?,
     mac: move $event.client?.mac?,
     ip: move $event.client?.ip?,
+    port: move $event.client_port?,
   },
   dst_endpoint: {
     ip: move $event.server?.ip?,
@@ -92,6 +93,34 @@ match $ocsf.activity_id {
     $ocsf.status_id = 0
   }
 }
+// The server found no lease to offer and does not answer the client.
+if $event.reason?.match_regex("^network .+: no free leases$") == true {
+  $ocsf.status_id = 2
+}
+// The server refuses a request for an address on another network or for a
+// lease it does not know.
+if $event.template? == "dhcprequest" and $event.reason?.match_regex("^(wrong network|unknown lease .+)\\.$") == true {
+  $ocsf.status_id = 2
+}
+// The server releases only a lease it knows.
+if $event.template? == "dhcprelease" {
+  match $event.lease?.status? {
+    "found" => {
+      $ocsf.status_id = 1
+    }
+    "not found" => {
+      $ocsf.status_id = 2
+      $event.status_text = "not found"
+    }
+    _ => {}
+  }
+}
+// The server discards a relayed message without the relayed client message
+// and a DHCPv4-over-DHCPv6 query without the DHCPv4 message.
+if $event.template? in ["relay_forward_missing_message", "dhcpv4_query_missing_message"] {
+  $ocsf.status_id = 2
+  $event.status_text = f"missing {$event.missing_option} option."
+}
 
 $ocsf.status_detail = $event.reason? else $event.status_text?
 drop $event.reason?, $event.status_text?
@@ -100,8 +129,11 @@ $ocsf.transaction_uid = move $event.transaction_id?
 if $ocsf.activity_id == 99 {
   $ocsf.activity_name = $event.client_event? else $event.client_action? else $event.message_type
 }
-$ocsf.relay = {
-  ip: move $event.via_ip?,
-  name: move $event.via_interface?,
+// Without a relay address or interface, the event has no relay.
+if $event.via_ip? != null or $event.via_interface? != null {
+  $ocsf.relay = {
+    ip: move $event.via_ip?,
+    name: move $event.via_interface?,
+  }
 }
 $ocsf.type_uid = 400400 + $ocsf.activity_id

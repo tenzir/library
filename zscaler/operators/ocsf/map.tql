@@ -1,5 +1,11 @@
 ---
-description: Maps a structured Zscaler event to OCSF 1.9.
+description: |
+  Maps a structured Zscaler event to OCSF 1.9.
+
+  The mapper converts times, IP addresses, and numbers itself, so the event
+  can hold them as typed values or as text, as any reader delivers them. A
+  value that fails to convert warns and keeps its text in `unmapped`, under
+  its source field name such as `status`.
 args:
   positional:
     - name: event
@@ -9,9 +15,6 @@ args:
       type: field
       description: The field that receives the OCSF event.
 ---
-
-
-$ocsf = {}
 
 // Clean up the original data.
 replace $event.bwthrottle, what="NO", with=false
@@ -25,6 +28,73 @@ if $event.refererURL? != null {
 if $event.filetype? != null {
   $event.filetype = $event.filetype.trim("\"")
 }
+
+// --- Types ------------------------------------
+
+// Readers deliver values as text, typed, or inferred from text. The mapping
+// converts what OCSF types as a time, IP address, or number, and makes strings
+// of what lands in an OCSF string attribute, such as a user or host name that
+// looks like a number. NSS writes `None`, `N/A`, or `NA` for no value, which
+// the cleanup above removed, and an empty value means no value too. Another
+// value that fails to convert warns and keeps its source text in `unmapped`,
+// so `$ocsf` holds the source values until OCSF replaces it.
+let $none = [""]
+$ocsf = drop_null_fields({
+  datetime: $event.datetime?, status: $event.status?,
+  ClientIP: $event.ClientIP?, serverip: $event.serverip?,
+  clientpublicIP: $event.clientpublicIP?, responsesize: $event.responsesize?,
+  requestsize: $event.requestsize?, transactionsize: $event.transactionsize?,
+  pagerisk: $event.pagerisk?,
+})
+$event.datetime = (
+  $event.datetime if $event.datetime?.type_kind() == "time"
+  else $event.datetime?.parse_time("%a %b %d %H:%M:%S %Y") if $event.datetime? not in $none
+)
+$event.status = int($event.status?) if $event.status? not in $none
+$event.ClientIP = ip($event.ClientIP?) if $event.ClientIP? not in $none
+$event.serverip = ip($event.serverip?) if $event.serverip? not in $none
+$event.clientpublicIP = ip($event.clientpublicIP?) if $event.clientpublicIP? not in $none
+$event.responsesize = int($event.responsesize?) if $event.responsesize? not in $none
+$event.requestsize = int($event.requestsize?) if $event.requestsize? not in $none
+$event.transactionsize = int($event.transactionsize?) if $event.transactionsize? not in $none
+$event.pagerisk = int($event.pagerisk?) if $event.pagerisk? not in $none
+$event.product = string($event.product?)
+$event.vendor = string($event.vendor?)
+$event.threatseverity = string($event.threatseverity?)
+$event.appname = string($event.appname?)
+$event.reason = string($event.reason?)
+$event.hostname = string($event.hostname?)
+$event.refererURL = string($event.refererURL?)
+$event.useragent = string($event.useragent?)
+$event.url = string($event.url?)
+$event.protocol = string($event.protocol?)
+$event.urlcategory = string($event.urlcategory?)
+$event.urlsupercategory = string($event.urlsupercategory?)
+$event.appclass = string($event.appclass?)
+$event.urlclass = string($event.urlclass?)
+$event.contenttype = string($event.contenttype?)
+$event.user = string($event.user?)
+$event.department = string($event.department?)
+$event.devicehostname = string($event.devicehostname?)
+$event.deviceowner = string($event.deviceowner?)
+$event.location = string($event.location?)
+$event.action = string($event.action?)
+$event.threatname = string($event.threatname?)
+$event._failed = drop_null_fields({
+  datetime: $ocsf.datetime? if $event.datetime? == null and $ocsf.datetime? not in $none,
+  status: $ocsf.status? if $event.status? == null and $ocsf.status? not in $none,
+  ClientIP: $ocsf.ClientIP? if $event.ClientIP? == null and $ocsf.ClientIP? not in $none,
+  serverip: $ocsf.serverip? if $event.serverip? == null and $ocsf.serverip? not in $none,
+  clientpublicIP: $ocsf.clientpublicIP? if $event.clientpublicIP? == null and $ocsf.clientpublicIP? not in $none,
+  responsesize: $ocsf.responsesize? if $event.responsesize? == null and $ocsf.responsesize? not in $none,
+  requestsize: $ocsf.requestsize? if $event.requestsize? == null and $ocsf.requestsize? not in $none,
+  transactionsize: $ocsf.transactionsize? if $event.transactionsize? == null and $ocsf.transactionsize? not in $none,
+  pagerisk: $ocsf.pagerisk? if $event.pagerisk? == null and $ocsf.pagerisk? not in $none,
+})
+
+// --- OCSF -------------------------------------
+
+$ocsf = {}
 
 $ocsf.metadata = {
   log_name: "NSS",
@@ -43,7 +113,6 @@ if $event.vendor? != null {
 $ocsf.metadata.original_event_uid = (move $event.event_id?).string()
 
 $ocsf.severity_id = 0
-$ocsf.time = now()
 
 // Poor man's proxy log detection.
 if $event.has("requestmethod") {
@@ -52,4 +121,5 @@ if $event.has("requestmethod") {
   zscaler::ocsf::base $event, $ocsf
 }
 
-$ocsf.unmapped = move $event
+$ocsf.unmapped = move $event._failed
+$ocsf.unmapped = {...drop_null_fields(move $event), ...$ocsf.unmapped}

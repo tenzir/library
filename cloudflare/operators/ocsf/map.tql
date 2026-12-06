@@ -19,7 +19,10 @@ description: |
   dataset by its fields. Records of other datasets become OCSF Base Events.
 
   The mapping reads Logpush's default timestamp formats, `unixnano` and
-  `rfc3339`, but not `unix`.
+  `rfc3339`, but not `unix`. It converts times, IP addresses, and numbers
+  itself, so the record can hold them as typed values or as text, as any
+  reader delivers them. A value that fails to convert warns and keeps its text
+  in `unmapped`, under its field name such as `ClientSrcPort`.
 
   The operator consumes the source event: what it maps becomes OCSF, and what
   it cannot map becomes `unmapped` inside the OCSF event.
@@ -33,6 +36,179 @@ args:
       description: The OCSF event to build.
 ---
 
+// Logpush writes empty strings and objects for fields that do not apply to a
+// request, such as `OriginIP` for a cache hit, and `00` for a missing Ray ID.
+replace $cloudflare, what="", with=null
+replace $cloudflare, what={}, with=null
+replace $cloudflare.ParentRayID?, $cloudflare.OriginatorRayID?, what="00", with=null
+
+// --- Types ------------------------------------
+
+// Readers deliver values as text, typed, or inferred from text. The mapping
+// converts what OCSF types as a time, IP address, or number, and makes strings
+// of what lands in an OCSF string attribute, such as a host name that looks
+// like an IP address. A timestamp is Unix nanoseconds or RFC 3339 text. An
+// empty value means "no value". Another value that fails to convert warns and
+// keeps its source text in `unmapped`, so `$ocsf` holds the source values
+// until OCSF replaces it.
+let $none = [""]
+$ocsf = drop_null_fields({
+  EdgeStartTimestamp: $cloudflare.EdgeStartTimestamp?,
+  EdgeEndTimestamp: $cloudflare.EdgeEndTimestamp?,
+  Datetime: $cloudflare.Datetime?,
+  ActionTimestamp: $cloudflare.ActionTimestamp?,
+  Timestamp: $cloudflare.Timestamp?,
+  ClientSrcPort: $cloudflare.ClientSrcPort?,
+  ClientASN: $cloudflare.ClientASN?,
+  EdgeColoID: $cloudflare.EdgeColoID?,
+  EdgeResponseStatus: $cloudflare.EdgeResponseStatus?,
+  OriginResponseStatus: $cloudflare.OriginResponseStatus?,
+  ClientRequestBytes: $cloudflare.ClientRequestBytes?,
+  EdgeResponseBytes: $cloudflare.EdgeResponseBytes?,
+  EdgeResponseBodyBytes: $cloudflare.EdgeResponseBodyBytes?,
+  EdgeTimeToFirstByteMs: $cloudflare.EdgeTimeToFirstByteMs?,
+  OriginResponseDurationMs: $cloudflare.OriginResponseDurationMs?,
+  ClientLatitude: $cloudflare.ClientLatitude?,
+  ClientLongitude: $cloudflare.ClientLongitude?,
+  ClientIP: $cloudflare.ClientIP?,
+  EdgeServerIP: $cloudflare.EdgeServerIP?,
+  OriginIP: $cloudflare.OriginIP?,
+  ActorIPAddress: $cloudflare.ActorIPAddress?,
+  "Raw.status_code": $cloudflare.Raw?.status_code?,
+})
+// Records carry no dataset name, so their timestamp field identifies the
+// dataset. WebSocket analytics share the timestamps of HTTP requests, and many
+// datasets use `Datetime`, so connection and Ray IDs tell them apart.
+$ocsf._log_name = (
+  "http_requests" if $cloudflare.EdgeStartTimestamp? != null and $cloudflare.ConnectionID? == null
+  else "firewall_events" if $cloudflare.Datetime? != null and $cloudflare.RayID? != null
+  else "audit_logs_v2" if $cloudflare.ActionTimestamp? != null
+)
+$cloudflare.EdgeStartTimestamp = (
+  from_epoch($cloudflare.EdgeStartTimestamp * 1ns) if $cloudflare.EdgeStartTimestamp?.type_kind() == "int"
+  else time($cloudflare.EdgeStartTimestamp?) if $cloudflare.EdgeStartTimestamp? not in $none
+)
+$cloudflare.EdgeEndTimestamp = (
+  from_epoch($cloudflare.EdgeEndTimestamp * 1ns) if $cloudflare.EdgeEndTimestamp?.type_kind() == "int"
+  else time($cloudflare.EdgeEndTimestamp?) if $cloudflare.EdgeEndTimestamp? not in $none
+)
+$cloudflare.Datetime = (
+  from_epoch($cloudflare.Datetime * 1ns) if $cloudflare.Datetime?.type_kind() == "int"
+  else time($cloudflare.Datetime?) if $cloudflare.Datetime? not in $none
+)
+$cloudflare.ActionTimestamp = (
+  from_epoch($cloudflare.ActionTimestamp * 1ns) if $cloudflare.ActionTimestamp?.type_kind() == "int"
+  else time($cloudflare.ActionTimestamp?) if $cloudflare.ActionTimestamp? not in $none
+)
+$cloudflare.Timestamp = (
+  from_epoch($cloudflare.Timestamp * 1ns) if $cloudflare.Timestamp?.type_kind() == "int"
+  else time($cloudflare.Timestamp?) if $cloudflare.Timestamp? not in $none
+)
+$cloudflare.ClientSrcPort = int($cloudflare.ClientSrcPort?) if $cloudflare.ClientSrcPort? not in $none
+$cloudflare.ClientASN = int($cloudflare.ClientASN?) if $cloudflare.ClientASN? not in $none
+$cloudflare.EdgeColoID = int($cloudflare.EdgeColoID?) if $cloudflare.EdgeColoID? not in $none
+$cloudflare.EdgeResponseStatus = int($cloudflare.EdgeResponseStatus?) if $cloudflare.EdgeResponseStatus? not in $none
+$cloudflare.OriginResponseStatus = int($cloudflare.OriginResponseStatus?) if $cloudflare.OriginResponseStatus? not in $none
+$cloudflare.ClientRequestBytes = int($cloudflare.ClientRequestBytes?) if $cloudflare.ClientRequestBytes? not in $none
+$cloudflare.EdgeResponseBytes = int($cloudflare.EdgeResponseBytes?) if $cloudflare.EdgeResponseBytes? not in $none
+$cloudflare.EdgeResponseBodyBytes = int($cloudflare.EdgeResponseBodyBytes?) if $cloudflare.EdgeResponseBodyBytes? not in $none
+$cloudflare.EdgeTimeToFirstByteMs = int($cloudflare.EdgeTimeToFirstByteMs?) if $cloudflare.EdgeTimeToFirstByteMs? not in $none
+$cloudflare.OriginResponseDurationMs = int($cloudflare.OriginResponseDurationMs?) if $cloudflare.OriginResponseDurationMs? not in $none
+$cloudflare.ClientLatitude = float($cloudflare.ClientLatitude?) if $cloudflare.ClientLatitude? not in $none
+$cloudflare.ClientLongitude = float($cloudflare.ClientLongitude?) if $cloudflare.ClientLongitude? not in $none
+$cloudflare.ClientIP = ip($cloudflare.ClientIP?) if $cloudflare.ClientIP? not in $none
+$cloudflare.EdgeServerIP = ip($cloudflare.EdgeServerIP?) if $cloudflare.EdgeServerIP? not in $none
+$cloudflare.OriginIP = ip($cloudflare.OriginIP?) if $cloudflare.OriginIP? not in $none
+$cloudflare.ActorIPAddress = ip($cloudflare.ActorIPAddress?) if $cloudflare.ActorIPAddress? not in $none
+$cloudflare.ClientRequestMethod = string($cloudflare.ClientRequestMethod?)
+$cloudflare.ClientRequestUserAgent = string($cloudflare.ClientRequestUserAgent?)
+$cloudflare.ClientRequestProtocol = string($cloudflare.ClientRequestProtocol?)
+$cloudflare.RayID = string($cloudflare.RayID?)
+$cloudflare.ClientRequestReferer = string($cloudflare.ClientRequestReferer?)
+$cloudflare.ClientRefererScheme = string($cloudflare.ClientRefererScheme?)
+$cloudflare.ClientRefererHost = string($cloudflare.ClientRefererHost?)
+$cloudflare.ClientRefererPath = string($cloudflare.ClientRefererPath?)
+$cloudflare.ClientRefererQuery = string($cloudflare.ClientRefererQuery?)
+$cloudflare.ClientRequestScheme = string($cloudflare.ClientRequestScheme?)
+$cloudflare.ClientRequestHost = string($cloudflare.ClientRequestHost?)
+$cloudflare.ClientRequestPath = string($cloudflare.ClientRequestPath?)
+$cloudflare.ClientRequestQuery = string($cloudflare.ClientRequestQuery?)
+$cloudflare.ClientRequestURI = string($cloudflare.ClientRequestURI?)
+$cloudflare.ZoneName = string($cloudflare.ZoneName?)
+$cloudflare.ClientDeviceType = string($cloudflare.ClientDeviceType?)
+$cloudflare.ClientASNDescription = string($cloudflare.ClientASNDescription?)
+$cloudflare.ClientCountry = string($cloudflare.ClientCountry?)
+$cloudflare.ClientRegionCode = string($cloudflare.ClientRegionCode?)
+$cloudflare.ClientCity = string($cloudflare.ClientCity?)
+$cloudflare.EdgeColoCode = string($cloudflare.EdgeColoCode?)
+$cloudflare.EdgeResponseContentType = string($cloudflare.EdgeResponseContentType?)
+$cloudflare.ClientXRequestedWith = string($cloudflare.ClientXRequestedWith?)
+$cloudflare.ClientSSLProtocol = string($cloudflare.ClientSSLProtocol?)
+$cloudflare.ClientSSLCipher = string($cloudflare.ClientSSLCipher?)
+$cloudflare.JA3Hash = string($cloudflare.JA3Hash?)
+$cloudflare.JA4 = string($cloudflare.JA4?)
+$cloudflare.OriginSSLProtocol = string($cloudflare.OriginSSLProtocol?)
+$cloudflare.SecurityAction = string($cloudflare.SecurityAction?)
+$cloudflare.SecurityRuleID = string($cloudflare.SecurityRuleID?)
+$cloudflare.SecurityRuleDescription = string($cloudflare.SecurityRuleDescription?)
+$cloudflare.Action = string($cloudflare.Action?)
+$cloudflare.RuleID = string($cloudflare.RuleID?)
+$cloudflare.Description = string($cloudflare.Description?)
+$cloudflare.Source = string($cloudflare.Source?)
+$cloudflare.ActionType = string($cloudflare.ActionType?)
+$cloudflare.ActionDescription = string($cloudflare.ActionDescription?)
+$cloudflare.ActionResult = string($cloudflare.ActionResult?)
+$cloudflare.AuditLogID = string($cloudflare.AuditLogID?)
+$cloudflare.AccountID = string($cloudflare.AccountID?)
+$cloudflare.AccountName = string($cloudflare.AccountName?)
+$cloudflare.ActorID = string($cloudflare.ActorID?)
+$cloudflare.ActorEmail = string($cloudflare.ActorEmail?)
+$cloudflare.ActorType = string($cloudflare.ActorType?)
+$cloudflare.ActorContext = string($cloudflare.ActorContext?)
+$cloudflare.ResourceID = string($cloudflare.ResourceID?)
+$cloudflare.ResourceType = string($cloudflare.ResourceType?)
+$cloudflare.ResourceProduct = string($cloudflare.ResourceProduct?)
+$cloudflare.ZoneID = string($cloudflare.ZoneID?)
+$cloudflare._failed = drop_null_fields({
+  EdgeStartTimestamp: $ocsf.EdgeStartTimestamp? if $cloudflare.EdgeStartTimestamp? == null and $ocsf.EdgeStartTimestamp? not in $none,
+  EdgeEndTimestamp: $ocsf.EdgeEndTimestamp? if $cloudflare.EdgeEndTimestamp? == null and $ocsf.EdgeEndTimestamp? not in $none,
+  Datetime: $ocsf.Datetime? if $cloudflare.Datetime? == null and $ocsf.Datetime? not in $none,
+  ActionTimestamp: $ocsf.ActionTimestamp? if $cloudflare.ActionTimestamp? == null and $ocsf.ActionTimestamp? not in $none,
+  Timestamp: $ocsf.Timestamp? if $cloudflare.Timestamp? == null and $ocsf.Timestamp? not in $none,
+  ClientSrcPort: $ocsf.ClientSrcPort? if $cloudflare.ClientSrcPort? == null and $ocsf.ClientSrcPort? not in $none,
+  ClientASN: $ocsf.ClientASN? if $cloudflare.ClientASN? == null and $ocsf.ClientASN? not in $none,
+  EdgeColoID: $ocsf.EdgeColoID? if $cloudflare.EdgeColoID? == null and $ocsf.EdgeColoID? not in $none,
+  EdgeResponseStatus: $ocsf.EdgeResponseStatus? if $cloudflare.EdgeResponseStatus? == null and $ocsf.EdgeResponseStatus? not in $none,
+  OriginResponseStatus: $ocsf.OriginResponseStatus? if $cloudflare.OriginResponseStatus? == null and $ocsf.OriginResponseStatus? not in $none,
+  ClientRequestBytes: $ocsf.ClientRequestBytes? if $cloudflare.ClientRequestBytes? == null and $ocsf.ClientRequestBytes? not in $none,
+  EdgeResponseBytes: $ocsf.EdgeResponseBytes? if $cloudflare.EdgeResponseBytes? == null and $ocsf.EdgeResponseBytes? not in $none,
+  EdgeResponseBodyBytes: $ocsf.EdgeResponseBodyBytes? if $cloudflare.EdgeResponseBodyBytes? == null and $ocsf.EdgeResponseBodyBytes? not in $none,
+  EdgeTimeToFirstByteMs: $ocsf.EdgeTimeToFirstByteMs? if $cloudflare.EdgeTimeToFirstByteMs? == null and $ocsf.EdgeTimeToFirstByteMs? not in $none,
+  OriginResponseDurationMs: $ocsf.OriginResponseDurationMs? if $cloudflare.OriginResponseDurationMs? == null and $ocsf.OriginResponseDurationMs? not in $none,
+  ClientLatitude: $ocsf.ClientLatitude? if $cloudflare.ClientLatitude? == null and $ocsf.ClientLatitude? not in $none,
+  ClientLongitude: $ocsf.ClientLongitude? if $cloudflare.ClientLongitude? == null and $ocsf.ClientLongitude? not in $none,
+  ClientIP: $ocsf.ClientIP? if $cloudflare.ClientIP? == null and $ocsf.ClientIP? not in $none,
+  EdgeServerIP: $ocsf.EdgeServerIP? if $cloudflare.EdgeServerIP? == null and $ocsf.EdgeServerIP? not in $none,
+  OriginIP: $ocsf.OriginIP? if $cloudflare.OriginIP? == null and $ocsf.OriginIP? not in $none,
+  ActorIPAddress: $ocsf.ActorIPAddress? if $cloudflare.ActorIPAddress? == null and $ocsf.ActorIPAddress? not in $none,
+})
+if $cloudflare.Raw?.type_kind() == "record" {
+  $cloudflare.Raw.status_code = int($cloudflare.Raw.status_code?) if $cloudflare.Raw.status_code? not in $none
+  $cloudflare.Raw.cf_ray_id = string($cloudflare.Raw.cf_ray_id?)
+  $cloudflare.Raw.method = string($cloudflare.Raw.method?)
+  $cloudflare.Raw.user_agent = string($cloudflare.Raw.user_agent?)
+  $cloudflare.Raw.uri = string($cloudflare.Raw.uri?)
+  $cloudflare._failed = {...$cloudflare._failed, ...drop_null_fields({
+    "Raw.status_code": $ocsf["Raw.status_code"]? if $cloudflare.Raw?.status_code? == null and $ocsf["Raw.status_code"]? not in $none,
+  })}
+}
+if $cloudflare.ActorTokenDetails?.type_kind() == "record" {
+  $cloudflare.ActorTokenDetails.id = string($cloudflare.ActorTokenDetails.id?)
+  $cloudflare.ActorTokenDetails.name = string($cloudflare.ActorTokenDetails.name?)
+}
+
+// --- OCSF -------------------------------------
+
 $ocsf = {
   metadata: {
     version: "1.9.0",
@@ -40,24 +216,10 @@ $ocsf = {
       name: "Cloudflare",
       vendor_name: "Cloudflare",
     },
+    log_name: $ocsf._log_name,
   },
-  severity_id: 1,
+  severity_id: 0,
 }
-
-// Logpush writes empty strings and objects for fields that do not apply to a
-// request, such as `OriginIP` for a cache hit, and `00` for a missing Ray ID.
-replace $cloudflare, what="", with=null
-replace $cloudflare, what={}, with=null
-replace $cloudflare.ParentRayID?, $cloudflare.OriginatorRayID?, what="00", with=null
-
-// Records carry no dataset name, so their timestamp field identifies the
-// dataset. WebSocket analytics share the timestamps of HTTP requests, and many
-// datasets use `Datetime`, so connection and Ray IDs tell them apart.
-$ocsf.metadata.log_name = (
-  "http_requests" if $cloudflare.EdgeStartTimestamp? != null and $cloudflare.ConnectionID? == null
-  else "firewall_events" if $cloudflare.Datetime? != null and $cloudflare.RayID? != null
-  else "audit_logs_v2" if $cloudflare.ActionTimestamp? != null
-)
 
 match $ocsf.metadata.log_name {
   "http_requests" => {
@@ -75,13 +237,16 @@ match $ocsf.metadata.log_name {
     $ocsf.class_uid = 0
     $ocsf.activity_id = 0
     // Most other datasets record their time in `Timestamp` or `Datetime`.
-    $ocsf.time = move $cloudflare.Timestamp? else $cloudflare.Datetime?
-    drop $cloudflare.Datetime?
-    $ocsf.time = $ocsf.time.nanoseconds().from_epoch() if $ocsf.time.type_kind() == "int" else $ocsf.time
+    if $cloudflare.Timestamp? != null {
+      $ocsf.time = move $cloudflare.Timestamp
+    } else {
+      $ocsf.time = move $cloudflare.Datetime?
+    }
   }
 }
 
 $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
 // Containers whose fields all moved into the OCSF event are empty now.
-replace $cloudflare, what={}, with=null
-$ocsf = {...$ocsf, unmapped: move $cloudflare}
+$ocsf.unmapped = move $cloudflare._failed
+$ocsf.unmapped = {...drop_null_fields(move $cloudflare), ...$ocsf.unmapped}
+replace $ocsf.unmapped, what={}, with=null

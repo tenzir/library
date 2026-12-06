@@ -10,11 +10,13 @@ args:
       type: field
 ---
 
+// DHCPD logs the port that a client or relay sent a message from, such as
+// `Solicit message from fe80::1 port 546, transaction ID 0x001234`.
 let $dhcpv6_classifier_pattern = "^(?:.* message from |Unknown message type |.*: address |Client:? |Relay-forward |DHCPv4-query |Sending )"
 let $dhcpv6_grok_pattern = "^(?:%{DHCPV6_MESSAGE_TRANSACTION}|%{DHCPV6_MESSAGE_LINK_PEER}|%{DHCPV6_UNKNOWN_MESSAGE}|%{DHCPV6_IA}|%{DHCPV6_CLIENT_ADDRESS}|%{DHCPV6_CLIENT_PREFIX_RELEASE}|%{DHCPV6_RELAY_MISSING}|%{DHCPV6_DHCPV4_QUERY_MISSING}|%{DHCPV6_SENDING}|%{DHCPV6_CLIENT_ROAMED}|%{GREEDYDATA:other})$"
-let $dhcpv6_message_transaction_grok = "%{DATA:message_type} message from %{IP:client_ip}, transaction ID 0x%{DATA:transaction_id}"
-let $dhcpv6_message_link_peer_grok = "%{DATA:message_type} message from %{IP:client_ip}, link address %{IP:link_address}, peer address %{IP:peer_address}"
-let $dhcpv6_unknown_message_grok = "Unknown message type %{DATA:type_id} from %{IP:client_ip}"
+let $dhcpv6_message_transaction_grok = "%{DATA:message_type} message from %{IP:client_ip}(?: port %{INT:client_port})?, transaction ID 0x%{DATA:transaction_id}"
+let $dhcpv6_message_link_peer_grok = "%{DATA:message_type} message from %{IP:client_ip}(?: port %{INT:client_port})?, link address %{IP:link_address}, peer address %{IP:peer_address}"
+let $dhcpv6_unknown_message_grok = "Unknown message type %{DATA:type_id} from %{IP:client_ip}(?: port %{INT:client_port})?(?:, transaction ID 0x%{DATA:transaction_id})?"
 let $dhcpv6_ia_grok = "%{DATA:message_type} %{WORD:ia_type}: address %{IP:address}(?:/%{INT:prefix_length})? to client with duid %{DATA:duid} iaid = %{INT:iaid} %{GREEDYDATA:lease_status}"
 let $dhcpv6_client_address_grok = "Client %{DATA:duid} %{WORD:verb} address %{IP:address}%{GREEDYDATA:status_suffix}"
 let $dhcpv6_client_prefix_release_grok = "Client %{DATA:duid} releases prefix %{IP:prefix_ip}/%{INT:prefix_length}%{GREEDYDATA:status_suffix}"
@@ -40,7 +42,6 @@ if $source.match_regex($dhcpv6_classifier_pattern) {
   $event = $source.parse_grok(
     $dhcpv6_grok_pattern,
     pattern_definitions=$dhcpv6_pattern_definitions,
-    infer_types=true,
   )
   if $event == null or $event.other? != null {
     dhcpd::parsers::parse_error $source, $event
@@ -49,12 +50,22 @@ if $source.match_regex($dhcpv6_classifier_pattern) {
     $event.family = "dhcpv6"
     $event.category = "transaction"
     $event.dhcp4o6 = false
+    // The grok patterns match only valid addresses and integers, so the
+    // conversions cannot fail. DUIDs and transaction IDs stay text.
+    $event.client_ip = ip($event.client_ip?)
+    $event.link_address = ip($event.link_address?)
+    $event.peer_address = ip($event.peer_address?)
+    $event.address = ip($event.address?)
+    $event.prefix_ip = ip($event.prefix_ip?)
+    $event.prefix_length = int($event.prefix_length?)
+    $event.iaid = int($event.iaid?)
+    $event.port = int($event.port?)
+    $event.client_port = int($event.client_port?)
     if $event.ia_type? != null {
       $event.template = "identity_association"
-      $event.valid_for_seconds = $event.lease_status.parse_grok(
+      $event.valid_for_seconds = int($event.lease_status.parse_grok(
         $valid_lease_status_grok_pattern,
-        infer_types=true,
-      ).valid_for_seconds?
+      ).valid_for_seconds?)
       $event.client = {
         uid: move $event.duid,
         ip: $event.address if $event.ia_type != "PD",

@@ -9,6 +9,15 @@ description: |
   named::ocsf::map event, ocsf
   ```
 
+  A BIND severity word in the event, as `named::parse` reads it from a line
+  that BIND logged with `print-severity yes`, sets `severity_id` and
+  `metadata.log_level`.
+
+  The mapper converts times, IP addresses, and ports itself, so the source
+  event can hold them as typed values or as text, as any reader delivers
+  them. A value that fails to convert warns and keeps its text in `unmapped`,
+  under its source field name such as `client_port`.
+
   The mapper consumes the structured source event: translated fields become
   OCSF attributes, and the remaining source fields become `unmapped`.
   Provenance remains the caller's decision.
@@ -22,7 +31,44 @@ args:
       description: The field that receives the OCSF event.
 ---
 
-$ocsf = {}
+// --- Types ------------------------------------
+
+// Readers deliver values as text, typed, or inferred from text. The mapping
+// converts what OCSF types as a time, IP address, or port, and makes strings
+// of what lands in an OCSF string attribute, such as a query name `007` or
+// `192.0.2.1`. An empty value means "no value". Another value that fails to
+// convert warns and keeps its source text in `unmapped`, so `$ocsf` holds the
+// source values until OCSF replaces it.
+let $none = [""]
+$ocsf = drop_null_fields({
+  time: $event.time?, client_ip: $event.client_ip?,
+  client_port: $event.client_port?, server_ip: $event.server_ip?,
+})
+$event.time = time($event.time?) if $event.time? not in $none
+$event.client_ip = ip($event.client_ip?) if $event.client_ip? not in $none
+$event.client_port = int($event.client_port?) if $event.client_port? not in $none
+$event.server_ip = ip($event.server_ip?) if $event.server_ip? not in $none
+$event.native_time = string($event.native_time?)
+$event.severity = string($event.severity?)
+$event.feature = string($event.feature?)
+$event.query_name = string($event.query_name?)
+$event.query_class = string($event.query_class?)
+$event.query_type = string($event.query_type?)
+$event.flags = string($event.flags?)
+$event.rcode = string($event.rcode?)
+$event.decision = string($event.decision?)
+$event._failed = drop_null_fields({
+  time: $ocsf.time? if $event.time? == null and $ocsf.time? not in $none,
+  client_ip: $ocsf.client_ip? if $event.client_ip? == null and $ocsf.client_ip? not in $none,
+  client_port: $ocsf.client_port? if $event.client_port? == null and $ocsf.client_port? not in $none,
+  server_ip: $ocsf.server_ip? if $event.server_ip? == null and $ocsf.server_ip? not in $none,
+})
+if $event.rpz?.type_kind() == "record" {
+  $event.rpz.policy = string($event.rpz.policy?)
+  $event.rpz.cname_target = string($event.rpz.cname_target?)
+}
+
+// --- OCSF -------------------------------------
 
 match $event.category? {
   "query" | "query-error" | "query-policy" | "rpz" => {
@@ -33,4 +79,20 @@ match $event.category? {
   }
 }
 
-$ocsf.unmapped = move $event
+// BIND writes the severity word with `print-severity yes`. Its levels map like
+// the Syslog levels; a debug level carries its number, such as `debug 3`.
+let $severities = {
+  critical: 5,
+  error: 3,
+  warning: 2,
+  notice: 1,
+  info: 1,
+  debug: 1,
+}
+if $severities[$event.severity?.split(" ")[0]?]? != null {
+  $ocsf.severity_id = $severities[$event.severity.split(" ")[0]]
+  $ocsf.metadata.log_level = move $event.severity
+}
+
+$ocsf.unmapped = move $event._failed
+$ocsf.unmapped = {...drop_null_fields(move $event), ...$ocsf.unmapped}

@@ -2,21 +2,34 @@
 description: |
   Normalizes an ISC BIND `named` message record to OCSF 1.9.
 
-  The input record contains the collection timestamp in `time` and the raw
-  `named` message body in `message`. One call parses the body, maps the
-  structured event to OCSF DNS Activity or Base Event, and preserves the body
-  as provenance:
+  The input record carries the raw `named` message body in `message` or
+  `content` and its time in `time` or `timestamp`, as `read_syslog` writes
+  them. One call parses the body, maps the structured event to OCSF DNS
+  Activity or Base Event, and preserves the body as provenance:
 
   ```tql
+  from_file "/var/log/named.log" {
+    read_syslog
+  }
   named::ocsf::normalize
   ```
+
+  An RFC 3164 timestamp, such as `Jan  1 00:00:05`, has no year and no time
+  zone. It gets the year that puts it closest to the current time and counts
+  as UTC.
+
+  The BIND severity word, which BIND writes before the message with
+  `print-severity yes`, sets `severity_id` and `metadata.log_level`. Without
+  it, a Syslog `severity` in the record, as `read_syslog` writes it, sets them;
+  without either, the severity is Unknown. Other fields of the record stay in
+  `unmapped`.
 
   Callers that need to inspect or enrich the structured BIND event use
   `named::parse` and `named::ocsf::map` instead.
 args:
   positional:
     - name: event
-      description: The record carrying `time` and the raw `message` body.
+      description: The record carrying the time and the raw message body.
       type: field
       default: this
   named:
@@ -29,13 +42,48 @@ args:
 // Snapshot the carrier before writing so in-place and separate-field calls use
 // the same normalization path.
 $into = {source: $event}
-named::parse $into.source.message, $into.named
-$into.named.time = $into.source.time
+// `read_syslog` writes the body of an RFC 3164 message in `content` and the
+// time in `timestamp`, as text without a year.
+$into.message = $into.source.message? else $into.source.content?
+$into.time = $into.source.time? else $into.source.timestamp?
+if $into.time.type_kind() == "string" and not $into.time.match_regex("^\\d") {
+  // A timestamp that does not parse keeps its text for the mapping.
+  $into.time = $into.time.parse_time("%b %e %H:%M:%S", reference=now()) else $into.time
+}
+named::parse $into.message, $into.named
+$into.named.time = move $into.time
 named::ocsf::map $into.named, $into.ocsf
 
-$into.ocsf.raw_data = $into.source.message
-$into.ocsf.raw_data_size = $into.source.message?.length_bytes()
-drop $into.source.time?, $into.source.message?
+$into.ocsf.raw_data = $into.message
+$into.ocsf.raw_data_size = $into.message?.length_bytes()
+// Only the fields that gave the body and the time leave the record.
+if $into.source.message? != null {
+  drop $into.source.message
+} else {
+  drop $into.source.message?, $into.source.content?
+}
+if $into.source.time? != null {
+  drop $into.source.time
+} else {
+  drop $into.source.time?, $into.source.timestamp?
+}
+// Without a BIND severity word in the message, a Syslog carrier, such as the
+// output of `read_syslog`, states the severity. Its level maps like every
+// syslog level and is the level that the event was logged at.
+let $syslog_severities = {
+  "0": 5, emerg: 5, emergency: 5,
+  "1": 5, alert: 5,
+  "2": 5, crit: 5, critical: 5,
+  "3": 3, err: 3, error: 3,
+  "4": 2, warning: 2, warn: 2,
+  "5": 1, notice: 1,
+  "6": 1, info: 1, informational: 1,
+  "7": 1, debug: 1,
+}
+if $into.ocsf.metadata.log_level? == null and $syslog_severities[$into.source.severity?.string().to_lower()]? != null {
+  $into.ocsf.metadata.log_level = $into.source.severity.string()
+  $into.ocsf.severity_id = $syslog_severities[(move $into.source.severity).string().to_lower()]
+}
 $into.ocsf.unmapped = {
   ...$into.source,
   ...$into.ocsf.unmapped,

@@ -29,10 +29,7 @@ $ocsf.activity_name = $cloudflare.ActionType if $ocsf.activity_id == 99
 
 // --- OCSF: occurrence attributes --------------
 
-// Logpush writes Unix nanoseconds unless a job asks for RFC 3339, which JSON
-// parsing already turns into a time value, as does the API.
 $ocsf.time = move $cloudflare.ActionTimestamp?
-$ocsf.time = $ocsf.time.nanoseconds().from_epoch() if $ocsf.time.type_kind() == "int" else $ocsf.time
 
 // --- OCSF: context attributes -----------------
 
@@ -55,19 +52,27 @@ $ocsf.status_id = cloudflare::$audit_status_ids[move $cloudflare.ActionResult?]?
 // Cloudflare service acting on behalf of a user that the log does not name.
 // Some records name no actor at all. Without a user, Cloudflare is the actor
 // and, without an IP address, also the source endpoint.
-$ocsf.actor = {
-  app_name: "Cloudflare" if $cloudflare.ActorID? == null and $cloudflare.ActorEmail? == null,
-  user: {
-    uid: $cloudflare.ActorID?,
-    email_addr: $cloudflare.ActorEmail?,
-    type_id: cloudflare::$actor_type_ids[$cloudflare.ActorType?]? else 99,
-    type: $cloudflare.ActorType?,
-  } if $cloudflare.ActorID? != null or $cloudflare.ActorEmail? != null,
+if $cloudflare.ActorID? != null or $cloudflare.ActorEmail? != null {
+  $ocsf.actor = {
+    app_name: null,
+    user: {
+      uid: move $cloudflare.ActorID?,
+      email_addr: move $cloudflare.ActorEmail?,
+      type_id: cloudflare::$actor_type_ids[$cloudflare.ActorType?]? else 99,
+      type: move $cloudflare.ActorType?,
+    },
+  }
+} else {
+  $ocsf.actor = {app_name: "Cloudflare", user: null}
+  // Without a user, the actor type stays.
+  drop $cloudflare.ActorID?, $cloudflare.ActorEmail?
+  if $cloudflare.ActorType? == null {
+    drop $cloudflare.ActorType?
+  }
 }
-drop $cloudflare.ActorID?, $cloudflare.ActorEmail?, $cloudflare.ActorType?
 $ocsf.src_endpoint = {
   name: $ocsf.actor.app_name,
-  ip: ip(move $cloudflare.ActorIPAddress?),
+  ip: move $cloudflare.ActorIPAddress?,
 }
 
 // The Ray ID of the API call identifies the request. OCSF requires a request
@@ -91,19 +96,29 @@ $ocsf.api = {
     type: $cloudflare.ActorContext? if $cloudflare.ActorContext? not in ["api_token", "api_key"],
   } if $cloudflare.ActorTokenDetails? != null,
 }
-drop $cloudflare.ActionType?, $cloudflare.ResourceRequest?,
+// `ActionType` also sets the activity, so it leaves the source record even
+// when the description names the operation.
+drop $cloudflare.ActionDescription?, $cloudflare.ActionType?,
+  $cloudflare.ResourceProduct?, $cloudflare.ResourceResponse?,
   $cloudflare.ActorTokenDetails?.id?, $cloudflare.ActorTokenDetails?.name?
+if $cloudflare.Raw?.cf_ray_id? != null or $cloudflare.ResourceRequest? == null {
+  drop $cloudflare.ResourceRequest?
+}
 
 // The request URI carries the path and the query string. OCSF requires a
-// response to have a status code.
-$ocsf.http_request = {
-  http_method: move $cloudflare.Raw.method?,
-  user_agent: move $cloudflare.Raw.user_agent?,
-  uid: move $cloudflare.Raw.cf_ray_id?,
-  url: {
-    path: $cloudflare.Raw.uri.split("?", max=1)[0],
-    query_string: $cloudflare.Raw.uri.split("?", max=1)[1]?,
-  } if $cloudflare.Raw?.uri? != null,
+// response to have a status code. A record without the recorded API call has
+// neither.
+$ocsf.http_request = null
+if $cloudflare.Raw? != null {
+  $ocsf.http_request = {
+    http_method: move $cloudflare.Raw.method?,
+    user_agent: move $cloudflare.Raw.user_agent?,
+    uid: move $cloudflare.Raw.cf_ray_id?,
+    url: {
+      path: $cloudflare.Raw.uri.split("?", max=1)[0],
+      query_string: $cloudflare.Raw.uri.split("?", max=1)[1]?,
+    } if $cloudflare.Raw?.uri? != null,
+  }
 }
 drop $cloudflare.Raw?.uri?
 $ocsf.http_response = {code: $cloudflare.Raw.status_code?} if $cloudflare.Raw?.status_code? != null
