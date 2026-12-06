@@ -33,8 +33,9 @@ description: |
 
   SELinux, AppArmor, and fapolicyd decisions in `AVC` and `FANOTIFY` records
   add the OCSF Security Control profile to the event of their system call.
-  Records of other types, and security module records without a system call,
-  become OCSF Base Events. Free text of `USER` records, AppArmor status
+  Records of other types become OCSF Base Events. So do `AVC` and `USER_AVC`
+  records without a system call, which keep the Security Control profile with
+  the decision and, for `AVC`, the process as actor. Free text of `USER` records, AppArmor status
   messages, and the description of `TRUSTED_APP` records become their
   `message`.
 
@@ -56,6 +57,11 @@ description: |
     a system call names them relative to another directory descriptor.
   - A system call that fails sets `status_id` to Failure, the return value to
     `status_code`, and the error name to `status_detail`.
+  - A denial sets `action_id` to Denied and `disposition_id` to Blocked. SELinux
+    in permissive mode and AppArmor in complain mode report what they would
+    deny and let it pass, which is Observed and Detected. Only a denial that
+    arrives without its system call sets `status_id`, to Failure; otherwise
+    the system call states the outcome.
   - Records of userspace programs and of the audit daemon, and kernel records
     of an operation such as `CONFIG_CHANGE` and `LOGIN`, state the outcome in
     `res`, which sets `status_id`. In other kernel records, such as
@@ -324,6 +330,11 @@ if $audit.records? == null {
   if $audit.type == "USER" {
     $ocsf.message = move $audit.record.text?
   }
+  // A decision of SELinux or AppArmor that arrives without its system call
+  // names the process that it applies to.
+  if $audit.type == "AVC" and $audit.record.apparmor? != "STATUS" {
+    auditd::ocsf::actor $audit.record, $audit.record_enriched, $ocsf.actor
+  }
   // AppArmor reports its status at boot, such as `AppArmor Filesystem
   // Enabled`.
   if $audit.type == "AVC" and $audit.record.apparmor? == "STATUS" {
@@ -344,24 +355,36 @@ if $audit.records? == null {
 
 // --- Security decisions -----------------------
 
-// SELinux and AppArmor decisions and fapolicyd verdicts on the system call.
+// SELinux and AppArmor decisions and fapolicyd verdicts, in the records next
+// to a system call or in a record that arrives on its own. A userspace object
+// manager reports its SELinux decisions in USER_AVC records.
 if $audit.records? != null {
-  $audit._decisions = $audit.records.where(r => r.type in ["AVC", "FANOTIFY"] and r.fields.apparmor? != "STATUS").map(r => (
-    2 if r.fields.seresult? == "denied" and r.fields.permissive? != "1"
-    else (3 if r.fields.seresult? == "denied"
-    else (1 if r.fields.seresult? == "granted"
-    else (2 if r.fields.apparmor? == "DENIED"
-    else (3 if r.fields.apparmor? == "ALLOWED"
-    else (1 if r.fields.apparmor? == "AUDIT"
-    else (1 if r.fields.resp? == "1"
-    else (2 if r.fields.resp? == "2"
+  $audit._decisions = [
+    ...$audit.records.where(r => r.type in ["AVC", "FANOTIFY"]).map(r => r.fields),
+    ...[$audit.record].where(f => f != null and $audit.type in ["AVC", "USER_AVC"]),
+  ].where(f => f.seresult? != null or f.apparmor? not in [null, "STATUS"] or f.resp? != null).map(f => (
+    // SELinux in permissive mode and AppArmor in complain mode report what
+    // they would deny and let it pass. AppArmor in kill mode ends the process.
+    2 if f.seresult? == "denied" and f.permissive? != "1"
+    else (3 if f.seresult? == "denied"
+    else (1 if f.seresult? == "granted"
+    else (2 if f.apparmor? in ["DENIED", "KILLED"]
+    else (3 if f.apparmor? == "ALLOWED"
+    else (1 if f.apparmor? == "AUDIT"
+    else (1 if f.resp? == "1"
+    else (2 if f.resp? == "2"
     else 0))))))))
   )
-  if $audit._decisions.length() > 0 and $ocsf.class_uid != 0 {
+  if $audit._decisions.length() > 0 {
     // The strictest decision wins: Denied, then Observed, then Allowed.
     $ocsf.action_id = 2 if 2 in $audit._decisions else (3 if 3 in $audit._decisions else (1 if 1 in $audit._decisions else 0))
     $ocsf.disposition_id = 2 if $ocsf.action_id == 2 else (1 if $ocsf.action_id == 1 else (15 if $ocsf.action_id == 3 else 0))
     $ocsf.metadata.profiles = [...$ocsf.metadata.profiles, "security_control"]
+    // A denial without a system call record that states the outcome fails
+    // the access.
+    if $ocsf.action_id == 2 and $ocsf.status_id? == null {
+      $ocsf.status_id = 2
+    }
   }
   drop $audit._decisions
 }
