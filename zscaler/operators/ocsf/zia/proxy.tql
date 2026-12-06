@@ -89,13 +89,25 @@ $ocsf.app_name = move $event.appname
 
 $ocsf.metadata.profiles = ["host", "network_proxy", "security_control"]
 
-$ocsf.time = parse_time(move $event.datetime, "%a %b %d %H:%M:%S %Y")
+// A timestamp that doesn't parse stays in `unmapped`, and the event keeps the
+// ingest time.
+if $event.datetime? != null {
+  $ocsf._time = $event.datetime.parse_time("%a %b %d %H:%M:%S %Y")
+  if $ocsf._time != null {
+    $ocsf.time = move $ocsf._time
+    drop $event.datetime
+  }
+  drop $ocsf._time?
+} else {
+  drop $event.datetime?
+}
 
 // --- OCSF: primary attributes -----------------
 
 $ocsf.status_id = 0
-if $event.status? != null {
-  // The key-value parser keeps the status code a string.
+// The key-value parser keeps the status code a string. A status that is no
+// number stays in `unmapped`.
+if $event.status?.string().match_regex("^[0-9]+$") else false {
   $event.status = $event.status.int()
   if $event.status >= 100 and $event.status < 400 {
     $ocsf.status_id = 1
@@ -136,9 +148,13 @@ $ocsf.http_request = {
   }
 }
 
-$ocsf.http_response = {
-  code: move $event.status?,
-  content_type: move $event.contenttype
+// OCSF requires a response to have a status code. Without one, the content
+// type stays in `unmapped`.
+if $ocsf.status_code? != null {
+  $ocsf.http_response = {
+    code: move $event.status,
+    content_type: move $event.contenttype,
+  }
 }
 
 // --- OCSF: Host profile -----------
