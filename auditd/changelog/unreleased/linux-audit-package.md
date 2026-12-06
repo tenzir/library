@@ -15,7 +15,7 @@ from_file "/var/log/audit/audit.log" {
 auditd::ocsf::normalize
 ```
 
-- `auditd::parse` reads the native `RAW` and `ENRICHED` formats and decodes hex-encoded values. Lines that are not audit records become Base Events that keep their text.
+- `auditd::parse` reads the native `RAW` and `ENRICHED` formats and decodes hex-encoded values, and warns about lines that are not audit records. The normalizer turns such lines into Base Events that keep their text.
 - `auditd::assemble` groups the records of one system call into one event, within five seconds of its first record, whatever the time stamps of the records.
 - `auditd::aggregate` combines the PAM and login records of one login into one logon, account switch, or logoff, within ten seconds.
 - `auditd::adapters::journal` and `auditd::adapters::syslog` rebuild audit records from systemd journal entries and from the Syslog messages of the audit dispatcher.
