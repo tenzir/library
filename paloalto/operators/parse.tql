@@ -1532,7 +1532,8 @@ $paloalto.input = $paloalto.input.replace("\\", "\u{1}")
 // columns of the oldest documented layout of its log type fills the missing
 // columns with null without a warning: 65 for Traffic and 75 for Threat, URL
 // Filtering, and Data Filtering in PAN-OS 8.1; 23 for System, 25 for IP-Tag,
-// 26 for Config, 29 for HIP Match, 32 for User-ID, 33 for Authentication, 36
+// 26 for Config (24 in the default format without change details), 29 for
+// HIP Match, 32 for User-ID, 33 for Authentication, 36
 // for GlobalProtect, 64 for SCTP, 69 for Tunnel Inspection, and 83 for GTP in
 // PAN-OS 9.1; 91 for Decryption in PAN-OS 10.0. The 36 GlobalProtect columns
 // of PAN-OS 9.1 are the 10.0 layout without the high-resolution timestamp and
@@ -1677,8 +1678,13 @@ match $paloalto.input.split(",", max=5)[3]? {
   }
   "CONFIG" => {
     // Without change details, the hexadecimal action flags follow the
-    // sequence number directly after the configuration path.
-    $paloalto.parsed = $paloalto.input.parse_csv(header=$config_fields_without_details, list_separator="", quotes="\"", auto_expand=true)
+    // sequence number directly after the configuration path. The default
+    // format has no change details, 24 columns in PAN-OS 9.1.
+    if $paloalto.columns >= 24 {
+      $paloalto.parsed = $paloalto.input.parse_csv(header=$config_fields_without_details, list_separator="", quotes="\"", auto_expand=true, auto_fill=true)
+    } else {
+      $paloalto.parsed = $paloalto.input.parse_csv(header=$config_fields_without_details, list_separator="", quotes="\"", auto_expand=true)
+    }
     if not (($paloalto.parsed.sequence_number?.match_regex("^[0-9]+$") else false) and ($paloalto.parsed.action_flags?.match_regex("^0x[0-9A-Fa-f]+$") else false)) {
       if $paloalto.columns >= 26 {
         $paloalto = $paloalto.input.parse_csv(header=$config_fields, list_separator="", quotes="\"", auto_expand=true, auto_fill=true)
