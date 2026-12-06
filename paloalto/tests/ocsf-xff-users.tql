@@ -1,0 +1,31 @@
+---
+pre-compare: sort
+---
+
+// Synthetic PAN-OS records; every value is invented. When User-ID takes the
+// client address from the X-Forwarded-For header of a proxied request and has
+// no user for it, PAN-OS writes the user as `x-fwd-for: <address>`. The
+// address becomes an intermediate address of the source endpoint, not a user,
+// and the original value stays in `unmapped`. A real user next to it still
+// becomes the actor. A value that is no address, such as `192.0.2.999`, stays
+// in `unmapped` only. Correlated Events have no sequence number, so their
+// finding has no ID, which `ocsf_cast` reports.
+// https://docs.paloaltonetworks.com/network-security/security-policy/administration/identify-users-connected-through-a-proxy-server/use-xff-values-for-policies-and-logging-source-users
+from_file env("TENZIR_INPUT") {
+  read_lines
+}
+this = line.parse_syslog(infer_types=true)
+paloalto::ocsf::normalize
+this = ocsf_cast(ocsf_derive(this))
+this = {
+  class_name: class_name,
+  actor: actor?,
+  src_endpoint: src_endpoint?,
+  dst_owner: dst_endpoint?.owner?,
+  evidence_actor: evidences?[0]?.actor?,
+  evidence_src_endpoint: evidences?[0]?.src_endpoint?,
+  x_forwarded_for: http_request?.x_forwarded_for?,
+  source_user: unmapped.source_user?,
+  destination_user: unmapped.destination_user?,
+}
+drop_null_fields

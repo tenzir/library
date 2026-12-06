@@ -43,7 +43,8 @@ if $ocsf._signature_uid != null or $ocsf._signature_name != "" {
 }
 drop $ocsf._signature, $ocsf._signature_name, $ocsf._signature_uid
 // The threat category classifies the signature, such as `code-execution`.
-if $event.threat_category? != null {
+// `unknown` and `N/A` name no category and stay in `unmapped`.
+if $event.threat_category? not in [null, "unknown", "N/A"] {
   $ocsf.finding_info.types = [move $event.threat_category]
 }
 paloalto::ocsf::endpoints $event, $ocsf
@@ -71,12 +72,13 @@ if $event.url_filename? != null and $event.threat_content_type? in ["file", "vir
 }
 // WildFire names the sender, recipient, and subject of an analyzed email.
 if $event.sender?.match_regex("@") or $event.recipient?.match_regex("@") {
-  $ocsf._evidence.email = {
-    from: $event.sender if $event.sender?.match_regex("@") else null,
-    to: [$event.recipient] if $event.recipient?.match_regex("@") else null,
-    subject: move $event.subject?,
+  $ocsf._evidence.email = {from: null, to: null, subject: move $event.subject?}
+  if $event.sender?.match_regex("@") {
+    $ocsf._evidence.email.from = move $event.sender
   }
-  drop $event.sender, $event.recipient
+  if $event.recipient?.match_regex("@") {
+    $ocsf._evidence.email.to = [move $event.recipient]
+  }
 }
 $ocsf.evidences = [drop_null_fields(move $ocsf._evidence)]
 if ($event.rule_name? else $event.rule_uuid?) != null {

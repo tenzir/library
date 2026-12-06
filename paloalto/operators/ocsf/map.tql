@@ -2,12 +2,13 @@
 description: |
   Maps a structured Palo Alto Networks PAN-OS event to OCSF 1.9.
 
-  Traffic and Decryption records become Network Activity, URL Filtering records HTTP
-  Activity, Threat and Correlated Events records Detection Finding, Data
-  Filtering records Data Security Finding, Authentication records and
-  GlobalProtect logons Authentication, GlobalProtect tunnel lifecycle records
-  Tunnel Activity, and Config records Entity Management. Other parsed
-  families become OCSF Base Event records.
+  Traffic and Decryption records become Network Activity, URL Filtering
+  records HTTP Activity, Threat and Correlated Events records Detection
+  Finding, Data Filtering records Data Security Finding, Authentication
+  records, GlobalProtect logons, and System records of authentications to the
+  firewall Authentication, GlobalProtect tunnel lifecycle records Tunnel
+  Activity, and Config records Entity Management. Other parsed families become
+  OCSF Base Event records.
 
   The mapper consumes translated fields and puts the remaining PAN-OS record in
   `unmapped`. It does not choose provenance.
@@ -58,6 +59,10 @@ match $event.type? {
       }
       _ => {
         paloalto::ocsf::base $event, $ocsf
+        // These records still state whether the step succeeded.
+        if paloalto::$status_ids[$event.status?]? != null {
+          $ocsf.status_id = paloalto::$status_ids[move $event.status]
+        }
       }
     }
   }
@@ -72,6 +77,20 @@ match $event.type? {
   }
   "AUTHENTICATION" | "AUTH" => {
     paloalto::ocsf::events::authentication $event, $ocsf
+  }
+  // System records that report the result of an authentication to the
+  // firewall are logons. PAN-OS writes the event IDs `auth-success` and
+  // `auth-fail` also for records that are no logon, such as an expired
+  // lockout timer, a disabled account, an invalid server certificate, or a
+  // Kerberos error detail. These and all other System records stay Base
+  // Events.
+  // Source: https://docs.paloaltonetworks.com/pan-os/11-1/pan-os-admin/monitoring/use-syslog-for-monitoring/system-log-reference
+  "SYSTEM" => {
+    if $event.event_id? in ["auth-success", "auth-fail"] and ($event.description? else "").match_regex(r"(?:authenticated|failed authentication|authentication failed|Certificate validated|Certificate validation failed) for user ") {
+      paloalto::ocsf::events::system_authentication $event, $ocsf
+    } else {
+      paloalto::ocsf::base $event, $ocsf
+    }
   }
   _ if $event.threat_content_type? in ["AUDIT", "audit"] => {
     paloalto::ocsf::events::audit $event, $ocsf

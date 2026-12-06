@@ -33,7 +33,10 @@ $ocsf.type_uid = 300201
 drop $ocsf.activity_name?
 $ocsf.metadata.profiles = ["security_control"]
 // PAN-OS writes users as `domain\user`; OCSF splits domain and name.
-if $event.user? != null {
+// `x-fwd-for: <address>` is no user but a client address from an
+// X-Forwarded-For header, which becomes an intermediate address of the source
+// below; the original value stays in `unmapped`.
+if $event.user? != null and not $event.user.starts_with("x-fwd-for:") {
   $ocsf.user = {
     name: $event.user.split("\\", max=1)[1]? else $event.user,
     domain: $event.user.split("\\", max=1)[0] if $event.user.split("\\", max=1).length() == 2 else null,
@@ -44,6 +47,9 @@ $ocsf.src_endpoint = {
   ip: move $event.source_ip?,
   hostname: move $event.source_hostname?,
   mac: move $event.source_mac_address?,
+}
+if ($event.user?.match_regex(r"^x-fwd-for: *[0-9A-Fa-f:.]+$") else false) and $event.user?.replace_regex(r"^x-fwd-for: *", "").ip() != null {
+  $ocsf.src_endpoint.intermediate_ips = [$event.user.replace_regex(r"^x-fwd-for: *", "").ip()]
 }
 if $event.source_device_os_family? != null {
   $ocsf.src_endpoint.os = {
