@@ -69,10 +69,9 @@ $ocsf.category_uid = 4
 $ocsf.class_uid = 4002
 $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
 
-// NSS spells the threat severity capitalized, such as `High`. `None` means
-// that NSS found no threat.
+// NSS spells the threat severity capitalized, such as `High`. Without a
+// threat, NSS writes `None` and states no severity.
 let $severities = {
-  none: 1,
   low: 2,
   medium: 3,
   high: 4,
@@ -89,8 +88,8 @@ $ocsf.app_name = move $event.appname
 
 $ocsf.metadata.profiles = ["host", "network_proxy", "security_control"]
 
-// A timestamp that doesn't parse stays in `unmapped`, and the event keeps the
-// ingest time.
+// A timestamp that doesn't parse stays in `unmapped`, and the event has no
+// time.
 if $event.datetime? != null {
   $ocsf._time = $event.datetime.parse_time("%a %b %d %H:%M:%S %Y")
   if $ocsf._time != null {
@@ -188,26 +187,25 @@ $ocsf.proxy_endpoint = {
 
 let $actions = {
   Allowed: {action_id: 1, disposition_id: 1},
-  Blocked: {action_id: 2, disposition_id: 2},
-  Quarantined: {action_id: 2, disposition_id: 3},
-  Isolated: {action_id: 2, disposition_id: 4},
+  Blocked: {action_id: 2, disposition_id: 2, status_id: 2},
+  Quarantined: {action_id: 2, disposition_id: 3, status_id: 2},
+  Isolated: {action_id: 2, disposition_id: 4, status_id: 0},
 }
 if $event.action == null {
   $ocsf.action_id = 0
 } else if $event.action in $actions.keys() {
   $ocsf.action_id = $actions[$event.action].action_id
   $ocsf.disposition_id = $actions[$event.action].disposition_id
+  // A blocked request and a quarantined download failed, whatever response
+  // ZIA sent instead. ZIA redirects an isolated request to a remote browser
+  // that loads the page, so its response code tells no outcome.
+  $ocsf.status_id = $actions[$event.action].status_id? else $ocsf.status_id
   drop $event.action
 } else {
   $ocsf.action_id = 99
   $ocsf.action = $event.action
   $ocsf.disposition_id = 99
   $ocsf.disposition = move $event.action
-}
-
-// A denied request failed, whatever response ZIA sent instead.
-if $ocsf.action_id == 2 {
-  $ocsf.status_id = 2
 }
 
 if $event.threatname != null {
