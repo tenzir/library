@@ -10,5 +10,5 @@ ZIA web log events carry the outcome that NSS states:
 
 - `Allowed`, `Blocked`, `Quarantined`, and `Isolated` set `action_id` and `disposition_id`; other actions become Other with the source value.
 - The threat severity sets `severity_id`; `None` states no severity and is Unknown.
-- HTTP methods set `activity_id`, and response codes set the status; a blocked or quarantined request is always a Failure, and an isolated one has an Unknown status.
+- HTTP methods set `activity_id`, and response codes set the status; a denied request is always a Failure.
 - `time` comes from `datetime` only; a record without a timestamp that parses has no `time` instead of the ingest time.
