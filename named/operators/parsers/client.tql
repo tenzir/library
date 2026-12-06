@@ -27,12 +27,20 @@ if $source.match_regex($client_dns_prefix_pattern) {
     $client_grok_pattern,
     pattern_definitions=$bind9_pattern_definitions,
   )
-  // The grok patterns match only valid addresses and ports, so the
-  // conversions cannot fail. Query names stay text.
+  // The grok patterns match only valid addresses and ports. BIND appends the
+  // zone index to a link-local address, such as `fe80::1%2`, which an IP
+  // address value cannot hold, so the index gets its own field. Query names
+  // stay text.
   if $event != null {
-    $event.client_ip = ip($event.client_ip?)
+    if $event.client_ip?.split("%")[1]? != null {
+      $event.client_ip_zone = $event.client_ip.split("%")[1]
+    }
+    if $event.server_ip?.split("%")[1]? != null {
+      $event.server_ip_zone = $event.server_ip.split("%")[1]
+    }
+    $event.client_ip = ip($event.client_ip?.split("%")[0]?)
     $event.client_port = int($event.client_port?)
-    $event.server_ip = ip($event.server_ip?)
+    $event.server_ip = ip($event.server_ip?.split("%")[0]?)
   }
   if $event == null {
     named::parsers::parse_error $event
