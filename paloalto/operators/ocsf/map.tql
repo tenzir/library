@@ -78,16 +78,18 @@ match $event.type? {
   "AUTHENTICATION" | "AUTH" => {
     paloalto::ocsf::events::authentication $event, $ocsf
   }
-  // System records of authentications to the firewall are logons; other
-  // System records stay Base Events.
+  // System records that report the result of an authentication to the
+  // firewall are logons. PAN-OS writes the event IDs `auth-success` and
+  // `auth-fail` also for records that are no logon, such as an expired
+  // lockout timer, a disabled account, an invalid server certificate, or a
+  // Kerberos error detail. These and all other System records stay Base
+  // Events.
+  // Source: https://docs.paloaltonetworks.com/pan-os/11-1/pan-os-admin/monitoring/use-syslog-for-monitoring/system-log-reference
   "SYSTEM" => {
-    match $event.event_id? {
-      "auth-success" | "auth-fail" => {
-        paloalto::ocsf::events::system_authentication $event, $ocsf
-      }
-      _ => {
-        paloalto::ocsf::base $event, $ocsf
-      }
+    if $event.event_id? in ["auth-success", "auth-fail"] and ($event.description? else "").match_regex(r"(?:authenticated|failed authentication|authentication failed|Certificate validated|Certificate validation failed) for user ") {
+      paloalto::ocsf::events::system_authentication $event, $ocsf
+    } else {
+      paloalto::ocsf::base $event, $ocsf
     }
   }
   _ if $event.threat_content_type? in ["AUDIT", "audit"] => {

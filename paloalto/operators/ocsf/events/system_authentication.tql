@@ -15,9 +15,14 @@ args:
 // firewall itself. The event ID is the outcome. The description names the
 // user, the reason of a failure, and the source address, such as
 // `failed authentication for user 'admin'. Reason: Invalid username/password.
-// auth profile 'radius', vsys 'shared', From: 192.0.2.1.`. A description in
-// another wording stays the message only.
+// auth profile 'radius', vsys 'shared', From: 192.0.2.1.`. The caller passes
+// only the records whose description reports the result for a user:
+// `authenticated for user`, `failed authentication for user`, `authentication
+// failed for user`, also with a `Kerberos SSO`, `SAML SSO`, or `CAS SSO`
+// prefix, and `Certificate validated` or `Certificate validation failed for
+// user`.
 // Source: https://docs.paloaltonetworks.com/ngfw/administration/monitoring/use-syslog-for-monitoring/syslog-field-descriptions/system-log-fields
+// Source: https://docs.paloaltonetworks.com/pan-os/11-1/pan-os-admin/monitoring/use-syslog-for-monitoring/system-log-reference
 paloalto::ocsf::base $event, $ocsf
 @name = "ocsf.authentication"
 $ocsf.category_uid = 3
@@ -26,9 +31,9 @@ $ocsf.activity_id = 1
 $ocsf.type_uid = 300201
 drop $ocsf.activity_name?
 $ocsf.status_id = 1 if $event.event_id == "auth-success" else 2
-// The user follows `for user` or `authenticating user`, in single quotes or
-// up to the next blank, comma, or sentence end.
-$ocsf._user = $ocsf.message?.replace_regex(r"^.*?(?:for|authenticating) user '([^']+)'.*$", r"\1") if $ocsf.message?.match_regex(r"(?:for|authenticating) user '[^']+'") else ($ocsf.message?.replace_regex(r"^.*?(?:for|authenticating) user ([^ ',']+?)\.?(?:[ ,].*)?$", r"\1") if $ocsf.message?.match_regex(r"(?:for|authenticating) user [^ ',']") else null)
+// The user follows `for user`, in single quotes or up to the next blank,
+// comma, or sentence end.
+$ocsf._user = $ocsf.message?.replace_regex(r"^.*?for user '([^']+)'.*$", r"\1") if $ocsf.message?.match_regex(r"for user '[^']+'") else ($ocsf.message?.replace_regex(r"^.*?for user ([^ ',']+?)\.?(?:[ ,].*)?$", r"\1") if $ocsf.message?.match_regex(r"for user [^ ',']") else null)
 if $ocsf._user != null {
   $ocsf.user = {
     name: $ocsf._user.split("\\", max=1)[1]? else $ocsf._user,
