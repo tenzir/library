@@ -9,6 +9,101 @@ args:
 ---
 $event = {...$event, cim: $event, ocsf: {}}
 
+// --- Types ------------------------------------
+
+// Splunk delivers CIM values as text; other readers deliver them typed or
+// inferred from text. The mapping converts what OCSF types as a time, IP
+// address, or number, and makes strings of host names, IDs, and other text
+// that inference can turn into another type. An empty value means "no value".
+// Another value that fails to convert warns and keeps its source text in
+// `unmapped`, so `$event.ocsf` holds the source values until the mapping
+// fills it.
+let $none = [""]
+$event.ocsf = drop_null_fields({
+  _time: $event.cim._time?, file_access_time: $event.cim.file_access_time?,
+  file_create_time: $event.cim.file_create_time?,
+  file_modify_time: $event.cim.file_modify_time?,
+  query_time: $event.cim.query_time?, bytes: $event.cim.bytes?,
+  bytes_in: $event.cim.bytes_in?, bytes_out: $event.cim.bytes_out?,
+  packets: $event.cim.packets?, packets_in: $event.cim.packets_in?,
+  packets_out: $event.cim.packets_out?, src_port: $event.cim.src_port?,
+  dest_port: $event.cim.dest_port?,
+  src_translated_port: $event.cim.src_translated_port?,
+  dest_translated_port: $event.cim.dest_translated_port?,
+  object_size: $event.cim.object_size?, size: $event.cim.size?,
+  process_id: $event.cim.process_id?,
+  parent_process_id: $event.cim.parent_process_id?,
+  transaction_id: $event.cim.transaction_id?,
+  reply_code_id: $event.cim.reply_code_id?, duration: $event.cim.duration?,
+  response_time: $event.cim.response_time?, cvss: $event.cim.cvss?,
+  file_size: $event.cim.file_size? if $event.cim.file_size?.type_kind() != "list",
+})
+$event.cim._time = time($event.cim._time?) if $event.cim._time? not in $none
+$event.cim.file_access_time = time($event.cim.file_access_time?) if $event.cim.file_access_time? not in $none
+$event.cim.file_create_time = time($event.cim.file_create_time?) if $event.cim.file_create_time? not in $none
+$event.cim.file_modify_time = time($event.cim.file_modify_time?) if $event.cim.file_modify_time? not in $none
+$event.cim.query_time = time($event.cim.query_time?) if $event.cim.query_time? not in $none
+$event.cim.bytes = int($event.cim.bytes?) if $event.cim.bytes? not in $none
+$event.cim.bytes_in = int($event.cim.bytes_in?) if $event.cim.bytes_in? not in $none
+$event.cim.bytes_out = int($event.cim.bytes_out?) if $event.cim.bytes_out? not in $none
+$event.cim.packets = int($event.cim.packets?) if $event.cim.packets? not in $none
+$event.cim.packets_in = int($event.cim.packets_in?) if $event.cim.packets_in? not in $none
+$event.cim.packets_out = int($event.cim.packets_out?) if $event.cim.packets_out? not in $none
+$event.cim.src_port = int($event.cim.src_port?) if $event.cim.src_port? not in $none
+$event.cim.dest_port = int($event.cim.dest_port?) if $event.cim.dest_port? not in $none
+$event.cim.src_translated_port = int($event.cim.src_translated_port?) if $event.cim.src_translated_port? not in $none
+$event.cim.dest_translated_port = int($event.cim.dest_translated_port?) if $event.cim.dest_translated_port? not in $none
+$event.cim.object_size = int($event.cim.object_size?) if $event.cim.object_size? not in $none
+$event.cim.size = int($event.cim.size?) if $event.cim.size? not in $none
+$event.cim.process_id = int($event.cim.process_id?) if $event.cim.process_id? not in $none
+$event.cim.parent_process_id = int($event.cim.parent_process_id?) if $event.cim.parent_process_id? not in $none
+$event.cim.transaction_id = int($event.cim.transaction_id?) if $event.cim.transaction_id? not in $none
+$event.cim.reply_code_id = int($event.cim.reply_code_id?) if $event.cim.reply_code_id? not in $none
+$event.cim.duration = float($event.cim.duration?) if $event.cim.duration? not in $none
+$event.cim.response_time = float($event.cim.response_time?) if $event.cim.response_time? not in $none
+$event.cim.cvss = float($event.cim.cvss?) if $event.cim.cvss? not in $none
+// Multivalue fields hold a list: the TTLs of the answers and the sizes of the
+// email attachments in bytes. A single file size is in kilobytes.
+$event.cim.ttl = $event.cim.ttl?.map(x => int(x) if x not in $none) if $event.cim.ttl?.type_kind() == "list" else $event.cim.ttl?
+$event.cim.file_size = ($event.cim.file_size.map(x => int(x) if x not in $none)
+  if $event.cim.file_size?.type_kind() == "list"
+  else float($event.cim.file_size?) if $event.cim.file_size? not in $none)
+$event.cim.src = string($event.cim.src?) if $event.cim.src?.type_kind() != "list" else $event.cim.src
+$event.cim.dest = string($event.cim.dest?) if $event.cim.dest?.type_kind() != "list" else $event.cim.dest
+$event.cim.dvc = string($event.cim.dvc?) if $event.cim.dvc?.type_kind() != "list" else $event.cim.dvc
+$event.cim.query = string($event.cim.query?) if $event.cim.query?.type_kind() != "list" else $event.cim.query
+$event.cim.src_dns = string($event.cim.src_dns?) if $event.cim.src_dns?.type_kind() != "list" else $event.cim.src_dns
+$event.cim.dest_dns = string($event.cim.dest_dns?) if $event.cim.dest_dns?.type_kind() != "list" else $event.cim.dest_dns
+$event.cim.dest_nt_host = string($event.cim.dest_nt_host?) if $event.cim.dest_nt_host?.type_kind() != "list" else $event.cim.dest_nt_host
+$event.cim.src_nt_host = string($event.cim.src_nt_host?) if $event.cim.src_nt_host?.type_kind() != "list" else $event.cim.src_nt_host
+$event.cim.url_domain = string($event.cim.url_domain?) if $event.cim.url_domain?.type_kind() != "list" else $event.cim.url_domain
+$event.cim.user = string($event.cim.user?) if $event.cim.user?.type_kind() != "list" else $event.cim.user
+$event.cim.user_name = string($event.cim.user_name?) if $event.cim.user_name?.type_kind() != "list" else $event.cim.user_name
+$event.cim.src_user = string($event.cim.src_user?) if $event.cim.src_user?.type_kind() != "list" else $event.cim.src_user
+$event.cim.src_user_name = string($event.cim.src_user_name?) if $event.cim.src_user_name?.type_kind() != "list" else $event.cim.src_user_name
+$event.cim.object = string($event.cim.object?) if $event.cim.object?.type_kind() != "list" else $event.cim.object
+$event.cim.reason_id = string($event.cim.reason_id?) if $event.cim.reason_id?.type_kind() != "list" else $event.cim.reason_id
+$event.cim.result_id = string($event.cim.result_id?) if $event.cim.result_id?.type_kind() != "list" else $event.cim.result_id
+$event.cim.status_code = string($event.cim.status_code?) if $event.cim.status_code?.type_kind() != "list" else $event.cim.status_code
+$event.cim.signature_id = string($event.cim.signature_id?) if $event.cim.signature_id?.type_kind() != "list" else $event.cim.signature_id
+$event.cim.id = string($event.cim.id?) if $event.cim.id?.type_kind() != "list" else $event.cim.id
+$event.cim.object_id = string($event.cim.object_id?) if $event.cim.object_id?.type_kind() != "list" else $event.cim.object_id
+$event.cim.user_id = string($event.cim.user_id?) if $event.cim.user_id?.type_kind() != "list" else $event.cim.user_id
+$event.cim.src_user_id = string($event.cim.src_user_id?) if $event.cim.src_user_id?.type_kind() != "list" else $event.cim.src_user_id
+$event.cim.session_id = string($event.cim.session_id?) if $event.cim.session_id?.type_kind() != "list" else $event.cim.session_id
+$event.cim.message_id = string($event.cim.message_id?) if $event.cim.message_id?.type_kind() != "list" else $event.cim.message_id
+$event.cim.query_id = string($event.cim.query_id?) if $event.cim.query_id?.type_kind() != "list" else $event.cim.query_id
+$event.cim.flow_id = string($event.cim.flow_id?) if $event.cim.flow_id?.type_kind() != "list" else $event.cim.flow_id
+// CIM writes these fields as IP addresses only.
+$event.cim.src_ip = ip($event.cim.src_ip?)
+$event.cim.dest_ip = ip($event.cim.dest_ip?)
+$event.cim.src_translated_ip = ip($event.cim.src_translated_ip?)
+$event.cim.dest_translated_ip = ip($event.cim.dest_translated_ip?)
+$event.cim.dvc_ip = ip($event.cim.dvc_ip?)
+$event._failed = $event.ocsf.entries().where(e => e.value not in $none
+  and $event.cim.get(e.key, null) == null).collect_record()
+$event.ocsf = {}
+
 if $event.cim.tag? != null {
   if "network" in $event.cim.tag and "resolution" in $event.cim.tag and "dns" in $event.cim.tag {
     splunk::ocsf::cim::dns_activity event=$event
@@ -59,5 +154,5 @@ if $event.cim.tag? != null {
 
 // Preserve pass-through behavior for non-CIM or unsupported CIM events.
 if $event.cim? != null and $event.ocsf? != null {
-  $event = $event.cim
+  drop $event.cim, $event.ocsf, $event._failed
 }

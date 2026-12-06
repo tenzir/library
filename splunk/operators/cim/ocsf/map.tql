@@ -9,6 +9,69 @@ args:
 ---
 $event = {...$event, ocsf: $event, cim: {}}
 
+// --- Types ------------------------------------
+
+// An OCSF event from a typed pipeline holds times and IP addresses as typed
+// values; read from JSON, it holds them as text, or a time as epoch
+// milliseconds. Convert the ones that the mappings read, so the CIM record is
+// the same either way. An empty value means "no value".
+let $none = [""]
+$event.ocsf.time = ($event.ocsf.time if $event.ocsf.time?.type_kind() == "time"
+  else from_epoch(int($event.ocsf.time) * 1ms) if $event.ocsf.time?.type_kind() == "int"
+  else time($event.ocsf.time?) if $event.ocsf.time? not in $none)
+$event.ocsf.start_time = ($event.ocsf.start_time if $event.ocsf.start_time?.type_kind() == "time"
+  else from_epoch(int($event.ocsf.start_time) * 1ms) if $event.ocsf.start_time?.type_kind() == "int"
+  else time($event.ocsf.start_time?) if $event.ocsf.start_time? not in $none)
+$event.ocsf.end_time = ($event.ocsf.end_time if $event.ocsf.end_time?.type_kind() == "time"
+  else from_epoch(int($event.ocsf.end_time) * 1ms) if $event.ocsf.end_time?.type_kind() == "int"
+  else time($event.ocsf.end_time?) if $event.ocsf.end_time? not in $none)
+$event.ocsf.query_time = ($event.ocsf.query_time if $event.ocsf.query_time?.type_kind() == "time"
+  else from_epoch(int($event.ocsf.query_time) * 1ms) if $event.ocsf.query_time?.type_kind() == "int"
+  else time($event.ocsf.query_time?) if $event.ocsf.query_time? not in $none)
+$event.ocsf.response_time = ($event.ocsf.response_time if $event.ocsf.response_time?.type_kind() == "time"
+  else from_epoch(int($event.ocsf.response_time) * 1ms) if $event.ocsf.response_time?.type_kind() == "int"
+  else time($event.ocsf.response_time?) if $event.ocsf.response_time? not in $none)
+if $event.ocsf.src_endpoint?.type_kind() == "record" {
+  $event.ocsf.src_endpoint.ip = ip($event.ocsf.src_endpoint.ip?)
+  if $event.ocsf.src_endpoint.proxy_endpoint?.type_kind() == "record" {
+    $event.ocsf.src_endpoint.proxy_endpoint.ip = ip($event.ocsf.src_endpoint.proxy_endpoint.ip?)
+  }
+}
+if $event.ocsf.dst_endpoint?.type_kind() == "record" {
+  $event.ocsf.dst_endpoint.ip = ip($event.ocsf.dst_endpoint.ip?)
+  if $event.ocsf.dst_endpoint.proxy_endpoint?.type_kind() == "record" {
+    $event.ocsf.dst_endpoint.proxy_endpoint.ip = ip($event.ocsf.dst_endpoint.proxy_endpoint.ip?)
+  }
+}
+if $event.ocsf.device?.type_kind() == "record" {
+  $event.ocsf.device.ip = ip($event.ocsf.device.ip?)
+}
+if $event.ocsf.tunnel_interface?.type_kind() == "record" {
+  $event.ocsf.tunnel_interface.ip = ip($event.ocsf.tunnel_interface.ip?)
+}
+if $event.ocsf.network_observation_point?.type_kind() == "record" {
+  $event.ocsf.network_observation_point.ip = ip($event.ocsf.network_observation_point.ip?)
+}
+if $event.ocsf.actor?.process?.device?.type_kind() == "record" {
+  $event.ocsf.actor.process.device.ip = ip($event.ocsf.actor.process.device.ip?)
+}
+if $event.ocsf.file?.type_kind() == "record" {
+  $event.ocsf.file.accessed_time = ($event.ocsf.file.accessed_time if $event.ocsf.file.accessed_time?.type_kind() == "time"
+    else from_epoch(int($event.ocsf.file.accessed_time) * 1ms) if $event.ocsf.file.accessed_time?.type_kind() == "int"
+    else time($event.ocsf.file.accessed_time?) if $event.ocsf.file.accessed_time? not in $none)
+  $event.ocsf.file.created_time = ($event.ocsf.file.created_time if $event.ocsf.file.created_time?.type_kind() == "time"
+    else from_epoch(int($event.ocsf.file.created_time) * 1ms) if $event.ocsf.file.created_time?.type_kind() == "int"
+    else time($event.ocsf.file.created_time?) if $event.ocsf.file.created_time? not in $none)
+  $event.ocsf.file.modified_time = ($event.ocsf.file.modified_time if $event.ocsf.file.modified_time?.type_kind() == "time"
+    else from_epoch(int($event.ocsf.file.modified_time) * 1ms) if $event.ocsf.file.modified_time?.type_kind() == "int"
+    else time($event.ocsf.file.modified_time?) if $event.ocsf.file.modified_time? not in $none)
+}
+if $event.ocsf.query_info?.type_kind() == "record" {
+  $event.ocsf.query_info.query_time = ($event.ocsf.query_info.query_time if $event.ocsf.query_info.query_time?.type_kind() == "time"
+    else from_epoch(int($event.ocsf.query_info.query_time) * 1ms) if $event.ocsf.query_info.query_time?.type_kind() == "int"
+    else time($event.ocsf.query_info.query_time?) if $event.ocsf.query_info.query_time? not in $none)
+}
+
 // The mappings read captions, such as `activity_name`, `status`, `type_name`,
 // or `auth_protocol`, that OCSF producers may omit and leave to their IDs.
 // Derive them for the classes with a mapping, also when the event carries
@@ -148,7 +211,8 @@ match $event.ocsf.class_uid {
   _ => {}
 }
 
-// Preserve pass-through behavior for unsupported OCSF classes.
+// Preserve pass-through behavior for unsupported OCSF classes: return the
+// event as it came, before the conversions above.
 if $event.ocsf? != null and $event.cim? != null {
-  $event = $event.ocsf
+  drop $event.ocsf, $event.cim
 }

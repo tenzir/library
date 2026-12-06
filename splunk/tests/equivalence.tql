@@ -1,0 +1,22 @@
+// The translations yield the same result whether the JSON reader inferred
+// types or not. Each input record, an OCSF event or a CIM record, is parsed
+// both ways, translated from CIM to OCSF where it is CIM, and then from OCSF
+// to CIM. `mismatched` counts the records whose two results differ in a value
+// or a type. Events of unsupported classes pass through as the reader
+// delivered them, so the input holds none.
+from_file env("TENZIR_INPUT") {
+  read_lines
+}
+enumerate index
+mode = ["plain", "inferred"]
+unroll mode
+if mode == "inferred" {
+  event = line.parse_json(infer_types=true)
+} else {
+  event = line.parse_json()
+}
+splunk::ocsf::from_cim event, into=ocsf
+drop ocsf.unmapped?
+splunk::cim::from_ocsf ocsf, into=cim
+summarize index, variants=distinct(f"{cim.type_id()} {cim.print_ndjson()}")
+summarize events=count(), mismatched=sum(1 if variants.length() > 1 else 0)
