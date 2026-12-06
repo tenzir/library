@@ -56,6 +56,10 @@ description: |
     a system call names them relative to another directory descriptor.
   - A system call that fails sets `status_id` to Failure, the return value to
     `status_code`, and the error name to `status_detail`.
+  - Records of userspace programs and of the audit daemon, and kernel records
+    of an operation such as `CONFIG_CHANGE` and `LOGIN`, state the outcome in
+    `res`, which sets `status_id`. In other kernel records, such as
+    `ANOM_ABEND`, `res` is no outcome and stays in `unmapped`.
   - Audit rule keys become `metadata.labels`.
   - Linux Audit records state no severity, so `severity_id` is Unknown, except
     for `TRUSTED_APP` records that report a level.
@@ -214,8 +218,10 @@ if $audit.records? == null {
   }
   $ocsf.metadata.event_code = $audit.type
 
-  // Userspace programs nest their own fields in `msg`, with the outcome in
-  // `res`.
+  // Userspace programs nest their own fields in `msg`, with the outcome of
+  // the operation in `res`: the audit library takes it as an argument of every
+  // message.
+  $audit._outcome = $audit.record.msg?.type_kind() == "record" and $audit.record.msg.res? != null
   if $audit.record.msg?.type_kind() == "record" {
     // A field that the record and its message both state keeps the value of
     // the record, which describes the reporting process. The value of the
@@ -236,10 +242,19 @@ if $audit.records? == null {
     // Userspace programs write `?` for values they do not know.
     $audit.record = collect_record(entries($audit.record).where(e => e.value != "?"))
   }
-  if $audit.record.res? != null and $audit.syscall == null {
+  // The audit daemon and the kernel also end records with `res`. For the
+  // daemon and for kernel records of an operation, such as a rule change, a
+  // login UID assignment, or a refused link, it is the outcome. Other kernel
+  // records, such as the `res=1` of a crashed process in ANOM_ABEND, state no
+  // outcome and keep the field.
+  if $audit.type.match_regex(r"^(?:DAEMON_|MAC_|INTEGRITY_|(?:CONFIG_CHANGE|FEATURE_CHANGE|EVENT_LISTENER|LOGIN|ANOM_LINK|ANOM_CREAT)$)") {
+    $audit._outcome = true
+  }
+  if $audit.record.res? != null and $audit.syscall == null and $audit._outcome {
     $ocsf.status_id = 1 if $audit.record.res in ["success", "yes", "1"] else (2 if $audit.record.res in ["failed", "no", "0"] else 0)
     drop $audit.record.res
   }
+  drop $audit._outcome
 }
 
 // --- Classes ----------------------------------
