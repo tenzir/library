@@ -9,6 +9,11 @@ description: |
   dhcpd::ocsf::map event, ocsf
   ```
 
+  The mapper converts times, IP addresses, and counts itself, so the source
+  event can hold them as typed values or as text, as any reader delivers
+  them. A value that fails to convert warns and keeps its text in `unmapped`,
+  under its flattened source field name such as `client.ip`.
+
   The mapper consumes the structured source event: translated fields become
   OCSF attributes, and the remaining source fields become `unmapped`.
   Provenance remains the caller's decision.
@@ -22,7 +27,57 @@ args:
       description: The field that receives the OCSF event.
 ---
 
-$ocsf = {}
+// --- Types ------------------------------------
+
+// Readers deliver values as text, typed, or inferred from text. The mapping
+// converts what OCSF types as a time, IP address, or number, and makes strings
+// of what lands in an OCSF string attribute. An empty value means "no value".
+// Another value that fails to convert warns and keeps its source text in
+// `unmapped`, so `$ocsf` holds the source values until OCSF replaces it.
+let $none = [""]
+$ocsf = drop_null_fields({
+  time: $event.time?, via_ip: $event.via_ip?,
+  "client.ip": $event.client?.ip?, "server.ip": $event.server?.ip?,
+  "identity_association.valid_for_seconds": $event.identity_association?.valid_for_seconds?,
+})
+$event.time = time($event.time?) if $event.time? not in $none
+$event.via_ip = ip($event.via_ip?) if $event.via_ip? not in $none
+$event.via = string($event.via?)
+$event.via_interface = string($event.via_interface?)
+$event.hostname = string($event.hostname?)
+$event.message_type = string($event.message_type?)
+$event.transaction_id = string($event.transaction_id?)
+$event.reason = string($event.reason?)
+$event.status_text = string($event.status_text?)
+$event.client_action = string($event.client_action?)
+$event.client_event = string($event.client_event?)
+$event._failed = drop_null_fields({
+  time: $ocsf.time? if $event.time? == null and $ocsf.time? not in $none,
+  via_ip: $ocsf.via_ip? if $event.via_ip? == null and $ocsf.via_ip? not in $none,
+})
+if $event.client?.type_kind() == "record" {
+  $event.client.ip = ip($event.client.ip?) if $event.client.ip? not in $none
+  $event.client.uid = string($event.client.uid?)
+  $event.client.mac = string($event.client.mac?)
+  $event.client.hostname = string($event.client.hostname?)
+  $event._failed = {...$event._failed, ...drop_null_fields({
+    "client.ip": $ocsf["client.ip"]? if $event.client?.ip? == null and $ocsf["client.ip"]? not in $none,
+  })}
+}
+if $event.server?.type_kind() == "record" {
+  $event.server.ip = ip($event.server.ip?) if $event.server.ip? not in $none
+  $event._failed = {...$event._failed, ...drop_null_fields({
+    "server.ip": $ocsf["server.ip"]? if $event.server?.ip? == null and $ocsf["server.ip"]? not in $none,
+  })}
+}
+if $event.identity_association?.type_kind() == "record" {
+  $event.identity_association.valid_for_seconds = int($event.identity_association.valid_for_seconds?) if $event.identity_association.valid_for_seconds? not in $none
+  $event._failed = {...$event._failed, ...drop_null_fields({
+    "identity_association.valid_for_seconds": $ocsf["identity_association.valid_for_seconds"]? if $event.identity_association?.valid_for_seconds? == null and $ocsf["identity_association.valid_for_seconds"]? not in $none,
+  })}
+}
+
+// --- OCSF -------------------------------------
 
 match $event.category? {
   "transaction" => {
@@ -57,4 +112,5 @@ if $event.via? != null and
   drop $event.via
 }
 
-$ocsf.unmapped = move $event
+$ocsf.unmapped = move $event._failed
+$ocsf.unmapped = {...drop_null_fields(move $event), ...$ocsf.unmapped}

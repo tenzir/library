@@ -24,7 +24,6 @@ if $source.starts_with("BOOT") or $source.starts_with("DHCP4o6 BOOT") {
   $event = $source.parse_grok(
     $bootp_grok_pattern,
     pattern_definitions=$bootp_pattern_definitions,
-    infer_types=true,
   )
   if $event == null or $event.other? != null {
     dhcpd::parsers::parse_error $source, $event
@@ -33,8 +32,10 @@ if $source.starts_with("BOOT") or $source.starts_with("DHCP4o6 BOOT") {
     $event.family = "bootp"
     $event.category = "transaction"
     $event.template = $event.message_type.to_lower()
-    $event.via = $event.via.string()
-    $event.via_ip = $event.via.ip()
+    // The grok patterns match only valid addresses, so the conversions
+    // cannot fail. Host names and client IDs stay text.
+    $event.lease_ip = ip($event.lease_ip?)
+    $event.via_ip = ip($event.via)
     $event.via_interface = $event.via if $event.via_ip == null
     $event.dhcp4o6 = $source.starts_with("DHCP4o6 ")
     $event.client = {
