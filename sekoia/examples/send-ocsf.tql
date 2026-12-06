@@ -1,0 +1,20 @@
+---
+name: Ship OCSF events to Sekoia Defend
+description: |
+  Reads rotated Suricata EVE log files, normalizes them to OCSF, populates
+  OCSF enum sibling strings with `ocsf_derive()`, and ships them to a Sekoia
+  Defend OCSF HTTP intake with gzip compression and byte-bounded batching.
+  Validate indexed ECS fields and rules on your tenant before production use.
+---
+
+// For a single completed file, omit `watch`. Watching rotated files takes a
+// duration polling interval (not a boolean).
+from_file "/var/log/suricata/eve-*.json", watch=10s {
+  read_suricata
+}
+suricata::ocsf::normalize
+// Sekoia's public OCSF intake (SEKOIA-IO/intake-formats/OCSF/ocsf) reads
+// `activity_name` and `class_name` to populate ECS `event.action` and
+// `event.type`.
+this = this.ocsf_derive() else this
+sekoia::send intake_key=secret("SEKOIA_OCSF_INTAKE_KEY")

@@ -1,0 +1,226 @@
+---
+description: |
+  Fetches investigation cases from the Sekoia Operations Center API
+  (`GET /v1/sic/cases`) and emits one event per case with schema
+  `sekoia.case` after reconciling distinct UUIDs against `total` across the
+  window. Wrap the operator in `every` to poll continuously.
+
+  The operator sorts cases ascending by `date_field`, requires exactly one
+  JSON response envelope per HTTP request (rejecting bodyless `204`/`200` and
+  multi-document responses), validates `items` and integer `total` on every
+  page, validates non-empty distinct `uuid` values across pages (aborting on
+  overlapping pages from tied timestamps or concurrent shifts), and fails
+  loudly if any later page returns an unexpected item count or changed `total`.
+
+  The operator buffers all pages of the window in memory to reconcile distinct
+  UUIDs against `total` before emitting, so a validation failure emits zero
+  records. Lowering `limit` changes the number of HTTP requests, not this
+  memory bound. Start with roughly 15-minute case windows (around 1,000
+  fixture-sized records or fewer per run) and pass `max_items` for backfills
+  to fail fast on unexpectedly large windows.
+
+  When `since` is set and `until` is omitted, `until` is captured once at the
+  start of the run and reused on every page. For unattended polling, use
+  overlapping closed windows, retry the same failed window without advancing
+  your checkpoint until downstream delivery succeeds, and deduplicate
+  downstream by tenant, `uuid`, and `updated_at`.
+
+  Pagination, ordering, and envelope parameters (`limit`, `offset`, `sort`,
+  `direction`, `with_assets`, and `date[...]` when `since` is set) are
+  reserved and cannot be overridden via `params`.
+
+  Requires a Sekoia API key with the *View cases* permission.
+
+  Regional REST API URLs:
+
+  - FRA1 (default): `https://api.sekoia.io`
+  - FRA2: `https://app.fra2.sekoia.io/api`
+  - MCO1: `https://app.mco1.sekoia.io/api`
+  - UAE1: `https://app.uae1.sekoia.io/api`
+  - USA1 / SGP1: pass your workspace API base URL
+args:
+  named:
+    - name: api_key
+      type: secret
+      description: Sekoia workspace API key with the View cases permission.
+    - name: url
+      type: string
+      default: "https://api.sekoia.io"
+      description: Base URL of the Sekoia REST API for your region.
+    - name: since
+      type: time
+      default: null
+      description: Start of the time range (inclusive) for `date_field`.
+    - name: until
+      type: time
+      default: null
+      description: |
+        End of the time range (inclusive) for `date_field`. Captured once at
+        run start (`now()`) when `since` is set and `until` is omitted.
+    - name: date_field
+      type: string
+      default: "created_at"
+      description: Timestamp field for sorting and time-range filtering (`created_at`, `updated_at`, or `last_seen_at`).
+    - name: limit
+      type: int
+      default: 100
+      description: Maximum number of cases requested per page (does not bound whole-window memory).
+    - name: max_items
+      type: int
+      default: null
+      description: |
+        Optional maximum `total` allowed for a single fetch. When set and page 0
+        advertises more cases than `max_items`, the operator aborts immediately
+        before fetching further pages so you can split the window.
+    - name: with_assets
+      type: bool
+      default: false
+      description: |
+        Include linked asset UUIDs on each listed case. Sekoia's list-cases
+        API returns at most the first 50 asset UUIDs per case; query
+        `GET /v1/sic/cases/{case_uuid}/assets` for the complete asset list.
+    - name: params
+      default: {}
+      description: |
+        Additional Sekoia filter query parameters, such as `match[priority]`,
+        `match[status_name]`, or `match[tags]`. Reserved pagination, ordering,
+        and envelope keys are rejected.
+---
+
+let $base = $url.trim_end("/")
+let $headers = {Authorization: f"Bearer {$api_key}"}
+let $reserved = [
+  "limit",
+  "offset",
+  "sort",
+  "direction",
+  "with_assets",
+  ...(["date[created_at]", "date[updated_at]", "date[last_seen_at]"] if $since != null else []),
+]
+
+from {
+  _since: $since,
+  _until: $until,
+  _user_params: $params,
+}
+_bad_keys = _user_params.keys().where(k => k in $reserved)
+strict {
+  assert $date_field in ["created_at", "updated_at", "last_seen_at"],
+    message=f"date_field must be created_at, updated_at, or last_seen_at, got `{$date_field}`"
+  assert $limit >= 1, message=f"limit must be positive, got {$limit}"
+  assert $max_items == null or $max_items >= 1,
+    message=f"max_items must be positive, got {$max_items}"
+  assert _until == null or _since != null, message="until requires since"
+  assert _bad_keys.length() == 0,
+    message=f"params cannot override reserved parameter(s): {_bad_keys.join(", ")}"
+}
+let $range_end = $until else now()
+let $date_param = {
+  "date[created_at]": f"{string($since)},{string($range_end)}",
+} if $since != null and $date_field == "created_at" else (
+  {"date[updated_at]": f"{string($since)},{string($range_end)}"}
+  if $since != null and $date_field == "updated_at" else (
+    {"date[last_seen_at]": f"{string($since)},{string($range_end)}"}
+    if $since != null and $date_field == "last_seen_at" else {}
+  )
+)
+this = {
+  _params: {
+    ...$params,
+    limit: $limit,
+    sort: $date_field,
+    direction: "asc",
+    ...({with_assets: true} if $with_assets),
+    ...$date_param,
+  },
+}
+_query = (_params.keys()
+  .map(k => f"{k.encode_url()}={string(_params[k]).encode_url()}")
+  .join("&"))
+
+each {
+  strict {
+    from_http f"{$base}/v1/sic/cases?{$this._query}&offset=0",
+      headers=$headers {
+      read_json raw=true
+      summarize _envelopes=collect(this)
+      assert _envelopes.length() == 1,
+        message=f"Sekoia cases page 0 returned {_envelopes.length()} response envelope(s), expected 1"
+      this = _envelopes.first()
+      assert "items" in this.keys() and type_kind(items) == "list",
+        message="Sekoia cases response is missing an `items` list"
+      assert "total" in this.keys() and type_kind(total) in ["int", "uint"] and total >= 0,
+        message="Sekoia cases response is missing a non-negative integer `total`"
+      assert items.length() <= total,
+        message=f"Sekoia cases returned {items.length()} items exceeding total {total}"
+      assert total == 0 or items.length() > 0,
+        message=f"Sekoia cases returned an empty page while total is {total}"
+      assert $max_items == null or total <= $max_items,
+        message=f"Sekoia cases window returned total={total}, exceeding max_items={$max_items}; split the [since, until] window into smaller intervals"
+    }
+  }
+  _step = items.length()
+  _expected_total = total
+  _extra = floor((_expected_total - 1) / _step) if _step > 0 and _expected_total > _step else 0
+  _pages = [
+    {_is_first: true, _query: $this._query, items: items},
+    ...("x,".repeat(_extra).trim_end(",").split(",").map(x => {
+      _is_first: false,
+      _query: $this._query,
+      items: null,
+    }) if _extra > 0 else []),
+  ]
+  unroll _pages
+  this = {..._pages, _step: _step, _extra: _extra, _expected_total: _expected_total}
+  enumerate _p
+  _offset = _p * _step
+  _is_last = _p == _extra
+  _expected_count = (_expected_total - _offset) if _is_last else _step
+}
+
+each parallel=1 {
+  from $this
+  if _is_first {
+    unroll items
+    this = {_expected_total: _expected_total, item: items}
+  } else {
+    each {
+      strict {
+        from_http f"{$base}/v1/sic/cases?{$this._query}&offset={$this._offset}",
+          headers=$headers {
+          read_json raw=true
+          summarize _envelopes=collect(this)
+          assert _envelopes.length() == 1,
+            message=f"Sekoia cases at offset {$this._offset} returned {_envelopes.length()} response envelope(s), expected 1"
+          this = _envelopes.first()
+          assert "items" in this.keys() and type_kind(items) == "list",
+            message="Sekoia cases response is missing an `items` list"
+          assert "total" in this.keys() and type_kind(total) in ["int", "uint"] and total >= 0,
+            message="Sekoia cases response is missing a non-negative integer `total`"
+          assert total == $this._expected_total,
+            message=f"Sekoia cases total changed from {$this._expected_total} to {total} at offset {$this._offset}"
+          assert items.length() == $this._expected_count,
+            message=f"Sekoia cases returned {items.length()} items at offset {$this._offset}, expected {$this._expected_count}; cannot advance offset without risking skipped records"
+        }
+      }
+      unroll items
+      this = {_expected_total: $this._expected_total, item: items}
+    }
+  }
+}
+
+strict {
+  assert type_kind(item.uuid?) == "string" and item.uuid.trim() != "",
+    message="Sekoia case item is missing a non-empty `uuid`"
+}
+summarize expected=max(_expected_total),
+  received=count(),
+  distinct_uuids=count_distinct(item.uuid),
+  rows=collect(item)
+strict {
+  assert expected == null or (received == expected and distinct_uuids == expected),
+    message=f"Sekoia cases returned {distinct_uuids} distinct UUIDs across {received} items (expected {expected}); retry the bounded window"
+}
+unroll rows
+this = rows
+@name = "sekoia.case"
