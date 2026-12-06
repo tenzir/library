@@ -214,8 +214,22 @@ if $audit.records? == null {
   // Userspace programs nest their own fields in `msg`, with the outcome in
   // `res`.
   if $audit.record.msg?.type_kind() == "record" {
-    $audit.record = {...$audit.record, ...$audit.record.msg}
+    // A field that the record and its message both state keeps the value of
+    // the record, which describes the reporting process. The value of the
+    // message, such as the requesting user of a USER_AVC record, stays under
+    // `msg`.
+    $audit._msg = $audit.record.msg
     drop $audit.record.msg
+    $audit._keys = $audit.record.keys()
+    $audit.record = {
+      ...$audit.record,
+      ...collect_record(entries($audit._msg).where(e => e.key not in $audit._keys)),
+    }
+    $audit._msg = collect_record(entries($audit._msg).where(e => e.key in $audit._keys and e.value != "?"))
+    if $audit._msg.keys().length() > 0 {
+      $audit.record.msg = $audit._msg
+    }
+    drop $audit._msg, $audit._keys
     // Userspace programs write `?` for values they do not know.
     $audit.record = collect_record(entries($audit.record).where(e => e.value != "?"))
   }
