@@ -88,7 +88,11 @@ $record.fields = collect_record(entries($record.fields).map(e => [
 // applications, in a quoted `msg` field.
 $record._msg = $record.fields.msg?
 $record._json = $record._msg.parse_json() if $record._msg.starts_with("{") else null
-$record._kv = $record._msg.parse_kv(field_split=r"\s+") if $record._msg != null and not $record._msg.starts_with("{") else null
+// Userspace object managers, such as systemd and D-Bus, report their SELinux
+// decisions in `msg` the way the kernel does. Their other notices, such as a
+// policy reload, name no decision.
+$record._uavc = $record._msg.parse_grok(r"^avc:\s+(?<seresult>\S+)\s+\{\s*(?<seperms>.*?)\s*\}\s+for\s+(?<rest>.*)$") if $record._msg.match_regex(r"^avc:\s+\S+\s+\{[^}]*\}\s+for\s") else null
+$record._kv = ($record._uavc.rest? else $record._msg).parse_kv(field_split=r"\s+") if $record._msg != null and not $record._msg.starts_with("{") else null
 $record._kv = collect_record(entries($record._kv).map(e => [
   e.key,
   (e.value if not e.value?.starts_with("\x01")
@@ -125,7 +129,11 @@ $record = {
     seresult: $record._avc.seresult?,
     seperms: $record._avc.seperms?.split_regex(r"\s+"),
     ...$record.fields,
-    msg: $record._json if $record._json != null else $record._kv,
+    msg: $record._json if $record._json != null else ({
+      seresult: $record._uavc.seresult,
+      seperms: $record._uavc.seperms.split_regex(r"\s+"),
+      ...$record._kv,
+    } if $record._uavc != null else $record._kv),
     // The kernel separates the arguments in the process title by NUL bytes.
     proctitle: $record.fields.proctitle?.split("\x00"),
     saddr_fam: $families[$record._family.string()]? else $record._family.string(),
