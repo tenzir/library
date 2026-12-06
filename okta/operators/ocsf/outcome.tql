@@ -1,0 +1,39 @@
+---
+description: Maps the Okta outcome to the OCSF status and the policy decision.
+args:
+  positional:
+    - name: event
+      description: The field that holds the source event.
+      type: field
+    - name: ocsf
+      description: The OCSF output field.
+      type: field
+---
+
+// Okta documents `outcome.result` as the "Result of the action".
+if $event.outcome?.result? == null {
+  $ocsf.status_id = 0
+} else {
+  $ocsf.status_id = okta::$status_ids[$event.outcome.result]? else 99
+  if $ocsf.status_id == 99 {
+    $ocsf.status = $event.outcome.result
+  }
+}
+$ocsf.status_detail = move $event.outcome?.reason?
+
+// `ALLOW`, `DENY`, and `CHALLENGE` are decisions of an Okta policy.
+let $decisions = {
+  ALLOW: {action_id: 1, disposition_id: 1},
+  DENY: {action_id: 2, disposition_id: 2},
+  CHALLENGE: {action_id: 99, disposition_id: 23},
+}
+$ocsf._decision = $decisions[$event.outcome?.result?]?
+if $ocsf._decision != null {
+  $ocsf.metadata.profiles = ["cloud", "security_control"]
+  $ocsf.action_id = $ocsf._decision.action_id
+  $ocsf.disposition_id = $ocsf._decision.disposition_id
+  if $ocsf.action_id == 99 {
+    $ocsf.action = $event.outcome.result
+  }
+}
+drop $ocsf._decision, $event.outcome?
