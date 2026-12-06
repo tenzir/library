@@ -8,7 +8,8 @@ created: 2026-12-02T11:13:33.795817Z
 
 NetFlow and IPFIX records carry more of their state into OCSF Network Activity:
 
-- `forwardingStatus` and `firewallEvent` set the activity, action, and disposition; denied flows are Failures, other flows have an Unknown status.
+- `firewallEvent` sets the activity, and denied flows are Denied Failures.
+- A dropped `forwardingStatus` is a Failure with the drop reason in `status_detail`; only ACL drops are Denied. Forwarded flows carry no action and an Unknown status.
 - `flowEndReason` marks a Close or Reset, and `biflowDirection` sets `initiator_id`.
 - RFC 5103 reverse counters fill `bytes_in` and `packets_in`, and `vlanId` and `postVlanId` fill the VLAN.
 - `severity_id` is Unknown, because flow records state no severity.

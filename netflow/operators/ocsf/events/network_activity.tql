@@ -13,14 +13,34 @@ args:
 // One full period of the NetFlow v9 32-bit millisecond uptime counter.
 let $sys_uptime_period = 4294967296ms
 
-// IANA firewallEvent (IE 233), also Cisco NSEL NF_F_FW_EVENT: Flow Created,
-// Flow Deleted, Flow Denied, and Flow Update. Ignore (0) and Flow Alert (4)
-// describe no connection state.
+// IANA firewallEvent (IE 233): 1 Flow Created, 2 Flow Deleted, 3 Flow Denied,
+// and 5 Flow Update. 0 Ignore (invalid) and 4 Flow Alert have no matching
+// activity.
 let $firewall_activities = {
   "1": 1,
   "2": 2,
   "3": 5,
   "5": 6,
+}
+
+// IANA forwardingStatus (IE 89), reason codes of the status 10b (Dropped).
+let $drop_reasons = {
+  "128": "Unknown",
+  "129": "ACL deny",
+  "130": "ACL drop",
+  "131": "Unroutable",
+  "132": "Adjacency",
+  "133": "Fragmentation and DF set",
+  "134": "Bad header checksum",
+  "135": "Bad total Length",
+  "136": "Bad header length",
+  "137": "bad TTL",
+  "138": "Policer",
+  "139": "WRED",
+  "140": "RPF",
+  "141": "For us",
+  "142": "Bad output interface",
+  "143": "Hardware",
 }
 
 // --- OCSF: classification attributes ----------
@@ -32,15 +52,19 @@ $ocsf.activity_id = 6
 if $event.firewall_event? != null {
   $ocsf.activity_id = $firewall_activities[$event.firewall_event.string()]? else 6
 } else if $event.flow_end_reason? == 3 {
-  // IANA flowEndReason 0x03: end of Flow detected, e.g. TCP FIN or RST. The
-  // RST bit (0x04) of the TCP flags tells a reset apart from a close. Other
-  // reasons, such as timeouts, describe the exporter and not the connection.
+  // IANA flowEndReason (IE 136) 0x03: the Metering Process detected the end
+  // of the Flow, for example by a TCP FIN flag. The registry names no reset,
+  // so the RST bit (0x04) of tcpControlBits tells a reset apart from a close.
+  // The other reasons are timeouts, a forced end, and a lack of resources at
+  // the exporter.
   $ocsf.activity_id = 3 if bit_and($event.tcp_control_bits? else 0, 4) != 0 else 2
 }
 $ocsf.severity_id = 0
 $ocsf.status_id = 0
 $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
-// IANA biflowDirection (IE 239): 1 initiator, 2 reverseInitiator.
+// IANA biflowDirection (IE 239): 0x01 initiator (the Biflow Source initiated
+// the flow), 0x02 reverseInitiator (the Biflow Destination did). 0x00
+// arbitrary and 0x03 perimeter name no initiator.
 $ocsf.initiator_id = (
   1 if $event.biflow_direction? == 1 else
   (2 if $event.biflow_direction? == 2 else 0)
@@ -50,21 +74,20 @@ if $event.firewall_event? == 3 {
   $ocsf.action_id = 2
   $ocsf.disposition_id = 2
   $ocsf.status_id = 2
-} else if $event.forwarding_status? != null and $event.forwarding_status < 256 {
-  // IANA forwardingStatus (IE 89): status in the two high bits of the LSB.
-  if $event.forwarding_status >= 64 and $event.forwarding_status < 128 {
-    $ocsf.action_id = 1
-    $ocsf.disposition_id = 1
-  } else if $event.forwarding_status == 129 {
-    // 0x81 ACL deny
+} else if $event.forwarding_status? != null and $event.forwarding_status >= 128 and $event.forwarding_status < 192 {
+  // IANA forwardingStatus (IE 89): the two high bits of the least-significant
+  // byte hold the status, the other six the reason. The exporter dropped a
+  // flow with the status 10b (Dropped), so it failed. Only the ACL reasons
+  // are a policy decision. Forwarding (01b) and consuming (11b) a flow are
+  // routing and no decision of a security control, so they set no action.
+  $ocsf.status_id = 2
+  $ocsf.status_detail = $drop_reasons[$event.forwarding_status.string()]?
+  if $event.forwarding_status == 129 {
     $ocsf.action_id = 2
     $ocsf.disposition_id = 2
-    $ocsf.status_id = 2
   } else if $event.forwarding_status == 130 {
-    // 0x82 ACL drop
     $ocsf.action_id = 2
     $ocsf.disposition_id = 6
-    $ocsf.status_id = 2
   }
 }
 
@@ -197,15 +220,16 @@ if (
   drop $event.post_nat_destination_ipv4_address
 }
 
-// ICMP and ICMPv6 flows carry the message type and code in the destination
-// port, so their port elements stay in `unmapped`.
+// ICMP and ICMPv6 have no ports, and exporters commonly write the message
+// type and code into the destination port instead, so the port elements of
+// these flows stay in `unmapped`.
 if $event.protocol_identifier? not in [1, 58] {
   $ocsf.src_endpoint.port = move $event.source_transport_port?
   $ocsf.dst_endpoint.port = move $event.destination_transport_port?
 }
 
-// Exporters write 0 for an unknown interface, VLAN, or AS number, so a 0
-// stays in `unmapped`.
+// Exporters commonly write 0 when they know no interface, VLAN, or AS
+// number, so a 0 stays in `unmapped`.
 if $event.ingress_interface? not in [null, 0] {
   $ocsf.src_endpoint.interface_uid = (move $event.ingress_interface).string()
 }
@@ -251,10 +275,10 @@ if $event.ip_version? in [4, 6] {
   drop $event.ip_version
 }
 
-// A NetFlow or IPFIX flow record is unidirectional: its counters describe
-// packets flowing from the record's source to its destination. Biflow
-// exporters instead report both directions with the initiator and responder
-// elements from RFC 5103.
+// The counters of a flow record describe packets flowing from the record's
+// source to its destination. Biflow exporters report the other direction as
+// well: with the reverse Information Elements of RFC 5103, or with the IANA
+// initiator and responder counters (IE 231, 232, 298, and 299).
 // The unused counter of a direction stays in `unmapped`.
 if $event.initiator_octets? != null {
   $ocsf.traffic.bytes_out = move $event.initiator_octets
