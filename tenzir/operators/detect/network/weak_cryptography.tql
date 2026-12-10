@@ -1,0 +1,230 @@
+---
+description: |
+  Detects broken, deprecated, and (opt-in) quantum-vulnerable (non-PQC)
+  cryptographic algorithms in OCSF network events (`tls`, `proxy_tls`, SSH
+  `4007`), Kerberos Authentication (`3002`), and Zeek `x509.log` observations.
+
+  Algorithm classification lives in
+  `tenzir::detect::network::internal::classify_cryptography`; this operator
+  pre-filters events, applies `allow_destinations`, gates on `min_severity`,
+  and emits OCSF 1.9.0 Detection Findings (`2004`).
+
+  Severity tiers (default `min_severity="medium"` emits classical alerts only;
+  non-PQC reporting is opt-in):
+
+  - High (`4`, `is_alert: true`): SSLv2/SSLv3; TLS `NULL`/anonymous/`EXPORT`/
+    `RC4`/single-`DES`/`MD5`/`TLS_SHA256_SHA256`/`TLS_SHA384_SHA384`;
+    `tls.key_length < 112`; curves `< 160` bits; SSHv1, SSH `none`/`arcfour*`/
+    `des-cbc`/`hmac-md5*`/non-AEAD `none` MAC/`diffie-hellman-group1-sha1`;
+    Kerberos DES, RC4-HMAC, MD5 PKINIT; X.509 MD2/MD4/MD5 signatures, RSA/DSA
+    `< 1024` bits, EC `< 160` bits.
+  - Medium (`3`, `is_alert: true`): TLS 1.0/1.1, DTLS 1.0; TLS `3DES`/`IDEA`/
+    `RC2`, IANA & OpenSSL `CBC`, `CCM_8`/`CCM8` (64-bit tag), static
+    RSA/DH/ECDH/PSK without PFS, `DSS` auth, SHA-1 MACs; curves `160–223`
+    bits; SSHv1.99, SSH `*-cbc`/`3des`/`blowfish`/`cast128`/SHA-1/`umac-64`/
+    `ssh-dss`/`ssh-rsa`; Kerberos TripleDES, RC2, SHA-1 PKINIT; X.509 SHA-1
+    signatures, RSA `1024–2047` bits, DSA, EC `160–223` bits.
+  - Low (`2`, `is_alert: false`, opt-in `min_severity="low"`): quantum-vulnerable
+    key exchange (HNDL, NIST IR 8547) — TLS/DTLS 1.2, TLS 1.3 with classical
+    Zeek `unmapped.curve`, SSH classical KEX or HASSH with zero PQC KEX.
+  - Informational (`1`, `is_alert: false`, opt-in `min_severity="informational"`):
+    classical X.509 RSA/EC/EdDSA keys and SSH host keys (`ssh-ed25519`,
+    `rsa-sha2-*`, `ecdsa-sha2-*`).
+
+  PQC hybrid groups recognized as quantum-safe: case-insensitive tokens
+  `ml[-_]?kem`, `kyber`, `sntrup`, `ntru`, `frodokem`, `bike`, `hqc`,
+  `mceliece`, `pqc` (e.g. `X25519MLKEM768`, `SecP256r1MLKEM768`,
+  `SecP384r1MLKEM1024`, `MLKEM512`/`768`/`1024`, `X25519Kyber768Draft00`,
+  `mlkem768x25519-sha256`, `mlkem768nistp256-sha256`,
+  `mlkem1024nistp384-sha384`, `sntrup761x25519-sha512`,
+  `sntrup761x25519-sha512@openssh.com`) and PQC signatures (`ml[-_]?dsa`,
+  `dilithium`, `slh[-_]?dsa`, `sphincs`, `falcon`, `lms`, `xmss`). None of
+  these hybrid group names have been validated against a live capture yet;
+  tests use synthetic events.
+
+  Deliberately skipped: regional/experimental AEAD suites (`SM4`, `GOST`,
+  `ASCON`, `AEGIS`, `BELT`, `BASH`, `ECCPWD`), TLS 1.3 without
+  `unmapped.curve`, `*_SCSV` signaling suites in `client_ciphers`, and
+  Kerberos AES-CTS / Camellia-CTS tickets.
+
+  Volume control — deduplicate real-time alerts per destination and weakness:
+
+  ```tql
+  tenzir::detect::network::weak_cryptography
+  deduplicate {
+    dst: evidences[0].dst_endpoint?.ip?,
+    sni: evidences[0].tls?.sni?,
+    traits: finding_info.traits,
+  }, create_timeout=1d
+  ```
+
+  Or aggregate windowed PQC inventory with connection and client counts:
+
+  ```tql
+  tenzir::detect::network::weak_cryptography min_severity="low"
+  window size=1h, on=start_time {
+    group {
+      dst_ip: evidences[0].dst_endpoint?.ip?,
+      sni: evidences[0].tls?.sni?,
+      severity_id: severity_id,
+      traits: finding_info.traits,
+    } {
+      summarize connections=count(),
+                clients=count_distinct(evidences[0].src_endpoint?.ip?),
+                first_seen=min(start_time),
+                last_seen=max(end_time)
+      dst_ip = $group.dst_ip
+      sni = $group.sni
+      severity_id = $group.severity_id
+      traits = $group.traits
+    }
+  }
+  ```
+args:
+  named:
+    - name: min_severity
+      type: string
+      default: medium
+      description: |
+        Minimum severity to emit: `"informational"`, `"low"`, `"medium"`
+        (default, alert-only classical weaknesses), or `"high"`.
+    - name: allow_destinations
+      type: "[string]"
+      default: []
+      description: |
+        Case-insensitive list of destination IPs, hostnames, SNIs, or X.509
+        certificate CNs/SANs to exempt from findings.
+---
+
+let $severity_levels = {informational: 1, low: 2, medium: 3, high: 4}
+let $min_severity_id = $severity_levels[$min_severity.to_lower().trim()]? else 3
+let $allowed = $allow_destinations.map(d => d.to_lower().trim()).where(d => d != "")
+let $re_common_name = r"^(?:.*?,)?CN=((?:\\.|[^,])*).*$"
+
+where class_uid? != 2004 and (
+  tls? != null
+  or proxy_tls? != null
+  or class_uid? == 4007
+  or (class_uid? == 3002 and authentication_token?.encryption_details? != null)
+  or unmapped?.certificate? != null
+)
+
+where $allowed.is_empty() or not (
+  dst_endpoint?.ip?.string().to_lower() in $allowed
+  or dst_endpoint?.hostname?.to_lower() in $allowed
+  or tls?.sni?.to_lower() in $allowed
+  or proxy_tls?.sni?.to_lower() in $allowed
+  or unmapped?.tx?.string().to_lower() in $allowed
+  or unmapped?.san?.dns?.map(h => h.to_lower() in $allowed).any() == true
+  or unmapped?.certificate?.subject?.replace_regex($re_common_name, "\\1").to_lower() in $allowed
+)
+
+tenzir::detect::network::internal::classify_cryptography _issues
+_issues = _issues.where(x => x.sev >= $min_severity_id)
+where not _issues.is_empty()
+
+// --- OCSF 1.9.0 Detection Finding (class 2004) construction ------------------
+
+_severity_id = _issues.map(x => x.sev).max()
+_types = [
+  "Broken Cryptography" if _issues.map(x => x.sev == 4).any() == true,
+  "Weak Cryptography" if _issues.map(x => x.sev == 3).any() == true,
+  "Quantum-Vulnerable Key Exchange" if _issues.map(x => x.sev == 2).any() == true,
+  "Quantum-Vulnerable Signature" if _issues.map(x => x.sev == 1).any() == true,
+].collect()
+_traits = _issues.map(x => {
+  name: x.name,
+  category: "broken" if x.sev == 4 else ("weak" if x.sev == 3 else "quantum_vulnerable"),
+  type: "contributing",
+  values: x.values,
+})
+
+_src_label = src_endpoint?.ip?.string() else src_endpoint?.hostname?
+_dst_base = dst_endpoint?.ip?.string() else dst_endpoint?.hostname?
+_dst_label = f"{_dst_base}:{dst_endpoint.port}" if (_dst_base != null and dst_endpoint?.port? != null) else _dst_base
+_sni = tls?.sni? else proxy_tls?.sni?
+_sni_suffix = f" ({_sni})" if (_sni != null and _sni != _dst_base) else ""
+_cert_id = unmapped?.certificate?.subject?.replace_regex($re_common_name, "\\1") else unmapped?.certificate?.serial? else unmapped?.fingerprint?
+_is_x509_only = _src_label == null and _dst_label == null and unmapped?.certificate? != null
+
+_subject = (
+  f"{_src_label} -> {_dst_label}{_sni_suffix}" if (_src_label != null and _dst_label != null) else
+  f"Connection to {_dst_label}{_sni_suffix}" if _dst_label != null else
+  f"Connection from {_src_label}{_sni_suffix}" if _src_label != null else
+  f"Certificate {_cert_id}" if _cert_id != null else
+  "Network cryptography event"
+)
+_scope = "X.509 certificate" if _is_x509_only else "network activity"
+_title = (
+  f"Broken cryptography in {_scope}" if _severity_id == 4 else
+  f"Weak or deprecated cryptography in {_scope}" if _severity_id == 3 else
+  f"Quantum-vulnerable key exchange in {_scope}" if _severity_id == 2 else
+  f"Quantum-vulnerable signature or identity key in {_scope}"
+)
+_summary = _issues.map(x => x.summary).join("; ")
+_desc = f"{_subject}: {_summary}."
+
+_attacks = [
+  {
+    tactic: {uid: "TA0009", name: "Collection"},
+    technique: {uid: "T1040", name: "Network Sniffing"},
+  },
+  ...([{
+    tactic: {uid: "TA0006", name: "Credential Access"},
+    technique: {uid: "T1557", name: "Adversary-in-the-Middle"},
+  }] if _severity_id >= 3 else []),
+]
+
+_has_net_evidence = src_endpoint? != null or dst_endpoint? != null or connection_info? != null or user? != null
+_x509_data = drop_null_fields({
+  fingerprint: unmapped?.fingerprint?,
+  subject: unmapped?.certificate?.subject?,
+  issuer: unmapped?.certificate?.issuer?,
+  serial: unmapped?.certificate?.serial?,
+  key_type: unmapped?.certificate?.key_type?,
+  key_alg: unmapped?.certificate?.key_alg?,
+  key_length: unmapped?.certificate?.key_length?,
+  sig_alg: unmapped?.certificate?.sig_alg?,
+})
+_evidence = {
+  ...({src_endpoint: src_endpoint?} if src_endpoint? != null else {}),
+  ...({dst_endpoint: dst_endpoint?} if dst_endpoint? != null else {}),
+  ...({connection_info: connection_info?} if connection_info? != null else {}),
+  ...({user: user?} if user? != null else {}),
+  ...({tls: tls?} if tls?.version? != null else {}),
+  ...({data: _x509_data} if (not _has_net_evidence and unmapped?.certificate? != null) else {}),
+  ...({data: {proxy_tls: proxy_tls?}} if (not _has_net_evidence and unmapped?.certificate? == null and proxy_tls?.version? != null) else {}),
+  ...({data: {traits: _issues.map(x => x.name)}} if (not _has_net_evidence and unmapped?.certificate? == null and proxy_tls?.version? == null) else {}),
+}
+
+this = {
+  time: now(),
+  metadata: {
+    product: {name: "Tenzir", vendor_name: "Tenzir"},
+    uid: uuid(),
+    version: "1.9.0",
+  },
+  category_uid: 2,
+  class_uid: 2004,
+  activity_id: 1,
+  type_uid: 200401,
+  severity_id: _severity_id,
+  status_id: 1,
+  is_alert: _severity_id >= 3,
+  ...({start_time: time?, end_time: time?} if time? != null else {}),
+  finding_info: {
+    uid: uuid(),
+    title: _title,
+    desc: _desc,
+    analytic: {
+      name: "Weak or non-PQC network cryptography",
+      uid: "tenzir::detect::network::weak_cryptography",
+      type_id: 1,
+      version: "1.0",
+    },
+    types: _types,
+    traits: _traits,
+    attacks: _attacks,
+  },
+  evidences: [_evidence],
+}

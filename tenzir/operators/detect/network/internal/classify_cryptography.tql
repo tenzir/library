@@ -1,0 +1,259 @@
+---
+description: |
+  Internal helper for `tenzir::detect::network::weak_cryptography`.
+
+  Classifies cryptographic attributes across TLS/DTLS (`tls`, `proxy_tls`,
+  Zeek `unmapped.curve`), SSH Activity (`4007`), Zeek X.509 (`unmapped.certificate`),
+  and Kerberos Authentication (`3002`, `authentication_token.encryption_details`),
+  writing a list of `{sev, name, values, summary}` records to `out`.
+args:
+  positional:
+    - name: out
+      type: field
+      description: Field that receives the list of classified cryptographic issues.
+---
+
+// Post-quantum and hybrid PQC tokens (NIST FIPS 203/204/205, IETF TLS/SSH
+// hybrid drafts, OpenSSH sntrup761x25519).
+let $re_pqc_group = r"(ml[-_]?kem|kyber|sntrup|ntru|frodokem|bike|hqc|mceliece|pqc)"
+let $re_pqc_sig = r"(ml[-_]?dsa|dilithium|slh[-_]?dsa|sphincs|falcon|lms|xmss|pqc)"
+
+// TLS / DTLS versions and cipher suites (validated against IANA registry + OpenSSL 3).
+let $re_tls_ver_broken = r"^ssl[v ]?[23](\.0)?$"
+let $re_tls_ver_weak = r"^d?tls[v ]?1(\.?[01])?$"
+let $re_tls_ver_12 = r"^d?tls[v ]?1\.?2$"
+let $re_tls_broken = r"(^|[_-])(NULL|ENULL|ANULL|ADH|AECDH|ANON|EXPORT|EXPORT40|EXPORT56|EXPORT1024|EXP|EXP1024|RC4|MD5)($|[_-])|^TLS_SHA(256_SHA256|384_SHA384)$"
+let $re_tls_des = r"(^|[_-])(DES|DES40)($|[_-])"
+let $re_tls_3des_guard = r"(^|[_-])(3DES|EDE|EDE3|CBC3)($|[_-])"
+let $re_tls_weak = r"(^|[_-])(3DES|DES_EDE3|CBC3|IDEA|RC2|CBC|CCM_8|CCM8|DSS)($|[_-])|^TLS_(RSA|DH_RSA|DH_DSS|ECDH_RSA|ECDH_ECDSA|PSK|RSA_PSK)_WITH_|^(AES|CAMELLIA|ARIA|SEED|DES|IDEA|RC2|RC4|NULL|ECDH-|DH-|PSK-|RSA-PSK-)|[_-]SHA1?$"
+let $re_tls_block = r"(^|[_-])(AES|AES128|AES256|CAMELLIA|CAMELLIA128|CAMELLIA256|ARIA|ARIA128|ARIA256|SEED)($|[_-])"
+let $re_tls_aead = r"(^|[_-])(GCM|CCM|CCM8|POLY1305|AEAD)($|[_-])"
+let $re_curve_broken = r"^(secp112|secp128|sect113|sect131)"
+let $re_curve_weak = r"^(secp160|secp192|sect163|sect193|prime192|p-?192|ffdhe1024)"
+let $re_curve_classical = r"^(x25519|x448|secp(224|256|384|521)[rk]1|sect(233|239|283|409|571)[rk]1|prime256v1|p-?(224|256|384|521)|brainpoolp(256|384|512)[rt]1|ffdhe(2048|3072|4096|6144|8192)|curve25519|curve448|sm2)$"
+
+// SSH protocol and algorithms (lowercased, trimmed).
+let $re_ssh_ver_broken = r"^1(\.([0-8]\d*|9[0-8]))?$"
+let $re_ssh_pseudo_kex = r"^(ext-info-[cs]|kex-strict-[cs]-)"
+let $re_ssh_kex_broken = r"^(diffie-hellman-group1-sha1|gss-group1-sha1-|rsa1024-sha1)"
+let $re_ssh_kex_weak = r"(^|[-_])sha1($|@|-)"
+let $re_ssh_kex_classical = r"^(curve25519-sha256(@libssh\.org)?|curve448-sha512|ecdh-sha2-nistp(256|384|521)|diffie-hellman-group(14|15|16|17|18)-sha(256|512)|diffie-hellman-group-exchange-sha256|rsa2048-sha256|gss-(curve25519|nistp|group\d+|gex)-sha(256|384|512).*)$"
+let $re_ssh_cipher_broken = r"^(none|arcfour|arcfour128|arcfour256|des-cbc)$"
+let $re_ssh_cipher_weak = r"(^3des-|^blowfish-|^cast128-|^twofish.*-cbc|^rijndael-cbc|-cbc($|@))"
+let $re_ssh_mac_broken = r"^hmac-md5"
+let $re_ssh_mac_weak = r"^(hmac-sha1|hmac-ripemd160|umac-64)"
+let $re_ssh_host_key_weak = r"^(ssh-dss|ssh-rsa)($|-cert)"
+let $re_ssh_host_key_classical = r"^(ssh-ed25519|ssh-ed448|rsa-sha2-(256|512)|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519|sk-ecdsa-sha2-nistp256)($|-cert|@)"
+
+// X.509 signature/key policy and Kerberos patterns.
+let $re_x509_sig_broken = r"(md2|md4|md5)"
+let $re_x509_sig_weak = r"(^|with|[-_])sha-?1([^0-9]|$)"
+let $x509_policy = {
+  RSA: {broken: 1024, weak: 2048, base: 1},
+  DSA: {broken: 1024, weak: 999999, base: 3},
+  EC: {broken: 160, weak: 224, base: 1},
+  EdDSA: {broken: 0, weak: 0, base: 1},
+}
+let $re_krb_broken = r"^(des-|rc4-|md5)"
+let $re_krb_weak = r"^(des3-|des-ede3|rc2|sha1|dsawithsha1)"
+
+// --- 1. TLS / DTLS (`tls` and `proxy_tls` in one unified pass) ---------------
+
+_c.tls_objs = [
+  {pfx: "", lbl: "", o: tls?} if tls? != null,
+  {pfx: "proxy_", lbl: "upstream ", o: proxy_tls?} if proxy_tls? != null,
+].collect()
+
+_c.tls_ver = _c.tls_objs.map(t => {
+  pfx: t.pfx, lbl: t.lbl, raw: t.o.version?, v: t.o.version?.to_lower().trim(),
+}).map(t => (
+  null if t.v == null else
+  {sev: 4, name: f"{t.pfx}tls_version", values: [t.raw], summary: f"broken {t.lbl}TLS version {t.raw}"} if t.v.match_regex($re_tls_ver_broken) == true else
+  {sev: 3, name: f"{t.pfx}tls_version", values: [t.raw], summary: f"deprecated {t.lbl}TLS version {t.raw}"} if t.v.match_regex($re_tls_ver_weak) == true else
+  {sev: 2, name: f"{t.pfx}tls_version", values: [t.raw], summary: f"quantum-vulnerable {t.lbl}TLS version {t.raw}"} if t.v.match_regex($re_tls_ver_12) == true else
+  null
+))
+
+// Taking `min` over per-suite severities handles both negotiated `[cipher]`
+// and "every offered suite is broken/weak" (with `*_SCSV` stripped) once.
+_c.tls_cipher = _c.tls_objs.map(t => {
+  pfx: t.pfx, lbl: t.lbl, neg: t.o.cipher? != null,
+  cs: [t.o.cipher] if t.o.cipher? != null else (
+    (t.o.server_ciphers? if (t.o.server_ciphers? != null and not t.o.server_ciphers.is_empty()) else t.o.client_ciphers?)
+      .where(c => c != null and c.trim() != "" and not c.to_upper().trim().ends_with("_SCSV"))
+  ),
+}).map(t => {
+  ...t,
+  sevs: t.cs.map(c => c.to_upper().trim()).map(u => (
+    4 if (u.match_regex($re_tls_broken) or (u.match_regex($re_tls_des) and not u.match_regex($re_tls_3des_guard))) else
+    3 if (u.match_regex($re_tls_weak) or (u.match_regex($re_tls_block) and not u.match_regex($re_tls_aead))) else
+    0
+  )),
+}).map(t => (
+  null if t.sevs == null or t.sevs.is_empty() or t.sevs.min() == 0 else
+  {
+    sev: t.sevs.min(),
+    name: f"{t.pfx}tls_cipher" if t.neg else f"{t.pfx}tls_offered_ciphers",
+    values: t.cs,
+    summary: (
+      f"broken {t.lbl}TLS cipher {t.cs[0]}" if (t.neg and t.sevs.min() == 4) else
+      f"weak {t.lbl}TLS cipher {t.cs[0]}" if t.neg else
+      f"only broken {t.lbl}TLS cipher suites offered" if t.sevs.min() == 4 else
+      f"only weak {t.lbl}TLS cipher suites offered"
+    ),
+  }
+))
+
+_c.tls_keylen = _c.tls_objs.map(t => (
+  {sev: 4, name: f"{t.pfx}tls_key_length", values: [t.o.key_length.string()], summary: f"broken {t.lbl}TLS key length {t.o.key_length} bits"}
+  if t.o.key_length? != null and t.o.key_length > 0 and t.o.key_length < 112 else null
+))
+
+_c.curve = unmapped?.curve?.to_lower().trim() if tls? != null else null
+_c.tls_curve = (
+  null if _c.curve == null or _c.curve.match_regex($re_pqc_group) == true else
+  {sev: 4, name: "tls_key_exchange", values: [unmapped.curve], summary: f"broken TLS key exchange curve {unmapped.curve}"} if _c.curve.match_regex($re_curve_broken) == true else
+  {sev: 3, name: "tls_key_exchange", values: [unmapped.curve], summary: f"weak TLS key exchange curve {unmapped.curve}"} if _c.curve.match_regex($re_curve_weak) == true else
+  {sev: 2, name: "tls_key_exchange", values: [unmapped.curve], summary: f"quantum-vulnerable TLS key exchange {unmapped.curve}"} if _c.curve.match_regex($re_curve_classical) == true else
+  null
+)
+
+// --- 2. SSH Activity (class 4007) --------------------------------------------
+
+_c.is_ssh = class_uid? == 4007
+_c.ssh_v = protocol_ver?.to_lower().trim() if _c.is_ssh else null
+_c.ssh_ver = (
+  {sev: 4, name: "ssh_version", values: [protocol_ver], summary: f"broken SSH protocol version {protocol_ver}"} if _c.ssh_v.match_regex($re_ssh_ver_broken) == true else
+  {sev: 3, name: "ssh_version", values: [protocol_ver], summary: f"SSHv1 fallback protocol version {protocol_ver}"} if _c.ssh_v == "1.99" else
+  null
+)
+
+_c.peers = ([
+  {role: "server", parts: server_hassh.algorithm.split(";")} if server_hassh?.algorithm? != null,
+  {role: "client", parts: client_hassh.algorithm.split(";")} if client_hassh?.algorithm? != null,
+].collect() if _c.is_ssh else [])
+
+_c.kex_all = (
+  [{role: "", neg: true, algs: [unmapped.kex_alg]}] if (_c.is_ssh and unmapped?.kex_alg? != null) else
+  _c.peers.map(p => {role: p.role, neg: false, algs: p.parts[0]?.split(",").map(x => x.to_lower().trim()).where(x => x != "" and not x.match_regex($re_ssh_pseudo_kex))})
+).map(k => {
+  ...k, norm: k.algs.map(a => a.to_lower().trim()),
+}).map(k => {
+  ...k,
+  has_pqc: k.norm.map(a => a.match_regex($re_pqc_group)).any() == true,
+  sevs: k.norm.map(a => (
+    0 if a.match_regex($re_pqc_group) else
+    4 if a.match_regex($re_ssh_kex_broken) else
+    3 if a.match_regex($re_ssh_kex_weak) else
+    2 if a.match_regex($re_ssh_kex_classical) else 0
+  )),
+}).map(k => (
+  null if k.sevs == null or k.sevs.is_empty() else
+  {sev: 4, name: "ssh_kex", values: k.algs, summary: (f"broken SSH KEX {k.algs[0]}" if k.neg else f"only broken SSH KEX algorithms offered by {k.role}")} if k.sevs.min() == 4 else
+  {sev: 3, name: "ssh_kex", values: k.algs, summary: (f"weak SSH KEX {k.algs[0]}" if k.neg else f"only weak SSH KEX algorithms offered by {k.role}")} if k.sevs.min() >= 3 else
+  {sev: 2, name: "ssh_kex", values: k.algs, summary: (f"quantum-vulnerable SSH KEX {k.algs[0]}" if k.neg else f"no PQC SSH KEX algorithm offered by {k.role}")} if (not k.has_pqc and k.sevs.max() >= 2) else
+  null
+)).collect()
+_c.ssh_kex = null if _c.kex_all.is_empty() else _c.kex_all.where(x => x.sev == _c.kex_all.map(y => y.sev).max())[0]
+
+_c.sc_all = (
+  [{role: "", neg: true, algs: [unmapped.cipher_alg]}] if (_c.is_ssh and unmapped?.cipher_alg? != null) else
+  _c.peers.map(p => {role: p.role, neg: false, algs: p.parts[1]?.split(",").map(x => x.to_lower().trim()).where(x => x != "")})
+).map(k => {
+  ...k,
+  sevs: k.algs.map(a => a.to_lower().trim()).map(a => 4 if a.match_regex($re_ssh_cipher_broken) else (3 if a.match_regex($re_ssh_cipher_weak) else 0)),
+}).map(k => (
+  null if k.sevs == null or k.sevs.is_empty() or k.sevs.min() == 0 else
+  {
+    sev: k.sevs.min(), name: "ssh_cipher", values: k.algs,
+    summary: (
+      f"broken SSH cipher {k.algs[0]}" if (k.neg and k.sevs.min() == 4) else
+      f"weak SSH cipher {k.algs[0]}" if k.neg else
+      f"only broken SSH ciphers offered by {k.role}" if k.sevs.min() == 4 else
+      f"only weak SSH ciphers offered by {k.role}"
+    ),
+  }
+)).collect()
+_c.ssh_cipher = null if _c.sc_all.is_empty() else _c.sc_all.where(x => x.sev == _c.sc_all.map(y => y.sev).max())[0]
+
+_c.ssh_aead = unmapped?.cipher_alg?.to_lower().match_regex(r"(gcm|poly1305)") == true if _c.is_ssh else false
+_c.ssh_m = unmapped?.mac_alg?.to_lower().trim() if _c.is_ssh else null
+_c.ssh_mac = (
+  {sev: 4, name: "ssh_mac", values: [unmapped.mac_alg], summary: f"broken SSH MAC {unmapped.mac_alg}"} if (_c.ssh_m == "none" and not _c.ssh_aead) or _c.ssh_m.match_regex($re_ssh_mac_broken) == true else
+  {sev: 3, name: "ssh_mac", values: [unmapped.mac_alg], summary: f"weak SSH MAC {unmapped.mac_alg}"} if _c.ssh_m.match_regex($re_ssh_mac_weak) == true else
+  null
+)
+
+_c.ssh_h = unmapped?.host_key_alg?.to_lower().trim() if _c.is_ssh else null
+_c.ssh_hk = (
+  null if _c.ssh_h == null or _c.ssh_h.match_regex($re_pqc_sig) == true else
+  {sev: 3, name: "ssh_host_key", values: [unmapped.host_key_alg], summary: f"weak SSH host key {unmapped.host_key_alg}"} if _c.ssh_h.match_regex($re_ssh_host_key_weak) == true else
+  {sev: 1, name: "ssh_host_key", values: [unmapped.host_key_alg], summary: f"quantum-vulnerable SSH host key {unmapped.host_key_alg}"} if _c.ssh_h.match_regex($re_ssh_host_key_classical) == true else
+  null
+)
+
+// --- 3. X.509 certificates (Zeek `x509.log`) ---------------------------------
+
+_c.xsig = unmapped?.certificate?.sig_alg?.to_lower().trim()
+_c.x509_sig = (
+  {sev: 4, name: "x509_signature", values: [unmapped.certificate.sig_alg], summary: f"broken X.509 signature {unmapped.certificate.sig_alg}"} if _c.xsig.match_regex($re_x509_sig_broken) == true else
+  {sev: 3, name: "x509_signature", values: [unmapped.certificate.sig_alg], summary: f"weak X.509 signature {unmapped.certificate.sig_alg}"} if _c.xsig.match_regex($re_x509_sig_weak) == true else
+  null
+)
+
+_c.kt = unmapped?.certificate?.key_type?.to_lower().trim() else ""
+_c.ka = unmapped?.certificate?.key_alg?.to_lower().trim() else ""
+_c.kl = unmapped?.certificate?.key_length?
+_c.xfam = (
+  null if unmapped?.certificate? == null or _c.kt.match_regex($re_pqc_sig) == true or _c.ka.match_regex($re_pqc_sig) == true else
+  "RSA" if (_c.kt.match_regex(r"^rsa") == true or _c.ka.match_regex(r"rsa") == true) else
+  "DSA" if (_c.kt.match_regex(r"^dsa") == true or _c.ka.match_regex(r"(^dsa|id-dsa)") == true) else
+  "EC" if (_c.kt.match_regex(r"^(ec|ecdsa)") == true or _c.ka.match_regex(r"(ecpublickey|ecdsa)") == true) else
+  "EdDSA" if (_c.kt.match_regex(r"^ed(25519|448|dsa)") == true or _c.ka.match_regex(r"(ed25519|ed448|eddsa)") == true) else
+  null
+)
+_c.xpol = $x509_policy[_c.xfam?]?
+_c.xsev = (
+  null if _c.xpol == null else
+  4 if (_c.kl != null and _c.kl < _c.xpol?.broken?) else
+  3 if (_c.kl != null and _c.kl < _c.xpol?.weak?) else
+  _c.xpol?.base?
+)
+_c.klabel = (
+  f"{_c.kt}-{_c.kl}" if (_c.kt != "" and _c.kl != null) else
+  _c.kt if _c.kt != "" else
+  f"{_c.ka}-{_c.kl}" if (_c.ka != "" and _c.kl != null) else _c.ka
+)
+_c.x509_key = (
+  null if _c.xsev == null else
+  {
+    sev: _c.xsev, name: "x509_public_key", values: [_c.klabel],
+    summary: (
+      f"broken X.509 {_c.xfam} key ({_c.kl}-bit)" if _c.xsev == 4 else
+      (f"weak X.509 {_c.xfam} key ({_c.kl}-bit)" if _c.kl != null else f"weak X.509 {_c.xfam} key") if _c.xsev == 3 else
+      f"quantum-vulnerable X.509 EdDSA key ({_c.klabel})" if _c.xfam == "EdDSA" else
+      (f"quantum-vulnerable X.509 {_c.xfam} key ({_c.kl}-bit)" if _c.kl != null else f"quantum-vulnerable X.509 {_c.xfam} key")
+    ),
+  }
+)
+
+// --- 4. Kerberos Authentication (class 3002) ---------------------------------
+
+_c.ked = authentication_token?.encryption_details? if class_uid? == 3002 else null
+_c.ktp = _c.ked?.type?.to_lower().trim()
+_c.kval = _c.ked?.type? else _c.ked?.algorithm?
+_c.krb = (
+  null if _c.ked == null or _c.kval == null else
+  {sev: 4, name: "kerberos_encryption", values: [_c.kval], summary: f"broken Kerberos encryption {_c.kval}"}
+  if (_c.ked?.algorithm_id? in [1, 7] or _c.ked?.algorithm?.to_lower().trim() in ["des", "rc4"] or (_c.ktp.match_regex($re_krb_broken) == true and not (_c.ktp.starts_with("des-ede3") == true))) else
+  {sev: 3, name: "kerberos_encryption", values: [_c.kval], summary: f"weak Kerberos encryption {_c.kval}"}
+  if (_c.ked?.algorithm_id? == 2 or _c.ktp.match_regex($re_krb_weak) == true) else
+  null
+)
+
+$out = [
+  ..._c.tls_ver, ..._c.tls_cipher, ..._c.tls_keylen, _c.tls_curve,
+  _c.ssh_ver, _c.ssh_kex, _c.ssh_cipher, _c.ssh_mac, _c.ssh_hk,
+  _c.x509_sig, _c.x509_key, _c.krb,
+].collect()
+drop _c

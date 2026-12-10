@@ -1,0 +1,33 @@
+// Verify `min_severity="informational"` surfaces classical X.509 certificates
+// and SSH host keys for NIST IR 8547 inventory while keeping PQC-safe events
+// clean and respecting X.509 CN/SAN allowlisting.
+from {time: 2026-05-04T11:00:00Z, class_uid: 0, activity_id: 0,
+      metadata: {log_name: "x509.log", product: {name: "Zeek"}},
+      unmapped: {fingerprint: "1111aaaa",
+                 certificate: {subject: "CN=calendar.example,O=Corp", issuer: "CN=Example CA",
+                               serial: "10", sig_alg: "sha256WithRSAEncryption",
+                               key_alg: "rsaEncryption", key_type: "rsa", key_length: 3072}}},
+     {time: 2026-05-04T11:00:01Z, class_uid: 0, activity_id: 0,
+      metadata: {log_name: "x509.log", product: {name: "Zeek"}},
+      unmapped: {fingerprint: "2222bbbb",
+                 certificate: {subject: "CN=exempt-cert.example", issuer: "CN=Example CA",
+                               serial: "11", sig_alg: "ecdsa-with-SHA256",
+                               key_alg: "id-ecPublicKey", key_type: "ecdsa", key_length: 256}}},
+     {time: 2026-05-04T11:00:02Z, class_uid: 4007, activity_id: 6, protocol_ver: "2",
+      src_endpoint: {ip: 192.0.2.10, port: 53001}, dst_endpoint: {ip: 10.44.88.10, port: 22},
+      unmapped: {kex_alg: "mlkem768x25519-sha256", cipher_alg: "aes256-gcm@openssh.com",
+                 mac_alg: "hmac-sha2-512-etm@openssh.com", host_key_alg: "ssh-ed25519"}},
+     {time: 2026-05-04T11:00:03Z, class_uid: 0, activity_id: 0,
+      metadata: {log_name: "x509.log", product: {name: "Zeek"}},
+      unmapped: {fingerprint: "3333cccc",
+                 certificate: {subject: "CN=pqc.example", issuer: "CN=PQC CA",
+                               serial: "12", sig_alg: "ML-DSA-65",
+                               key_alg: "id-ML-DSA-65", key_type: "ml-dsa-65"}}},
+     {time: 2026-05-04T11:00:04Z, class_uid: 4001, activity_id: 6,
+      src_endpoint: {ip: 192.0.2.10, port: 53002}, dst_endpoint: {ip: 198.51.100.99, port: 443},
+      tls: {version: "TLSv13", cipher: "TLS_AES_256_GCM_SHA384"},
+      unmapped: {curve: "X25519MLKEM768"}}
+tenzir::detect::network::weak_cryptography min_severity="informational",
+  allow_destinations=["exempt-cert.example"]
+this = ocsf_cast(this)
+drop time, metadata.uid, finding_info.uid
