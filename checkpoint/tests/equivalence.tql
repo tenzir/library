@@ -1,0 +1,22 @@
+// The mapping yields the same OCSF event whether the JSON reader inferred
+// types or not. Each input record is parsed both ways and mapped; `unmapped`
+// keeps what the reader delivered and is not compared. `mismatched` counts the
+// records whose two OCSF events differ.
+from_file env("TENZIR_INPUT") {
+  read_lines
+}
+enumerate index
+mode = ["plain", "inferred"]
+unroll mode
+if mode == "inferred" {
+  this = {...line.parse_json(infer_types=true), _index: index}
+} else {
+  this = {...line.parse_json(), _index: index}
+}
+checkpoint::parse
+checkpoint::ocsf::normalize
+this = ocsf_cast(ocsf_derive(this))
+index = move unmapped._index
+drop unmapped
+summarize index, variants=distinct(this.print_ndjson())
+summarize events=count(), mismatched=sum(1 if variants.length() > 1 else 0)

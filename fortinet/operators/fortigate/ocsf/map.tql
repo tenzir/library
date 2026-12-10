@@ -1,5 +1,12 @@
 ---
-description: Maps a structured FortiGate event to OCSF 1.9.
+description: |
+  Maps a structured FortiGate event to OCSF 1.9.
+
+  The operator converts times, IP addresses, ports, and counts itself, so the
+  source event can hold them as typed values or as text, as `parse_kv`
+  delivers them. Parse without type inference: it drops the leading zeros of
+  log IDs and turns IMSIs, ICCIDs, and phone numbers into numbers. A number
+  that fails to convert warns and keeps its text in `unmapped`.
 args:
   positional:
     - name: event
@@ -21,12 +28,162 @@ replace $event.fortinet, what="N/A", with=null
 replace $event.fortinet, what="none", with=null
 replace $event.fortinet, what="undefined", with=null
 
+// --- Types ------------------------------------
+
+// Readers deliver values as text, typed, or inferred from text. The mapping
+// converts what OCSF types as a time, IP address, or number, and makes strings
+// of what lands in an OCSF string attribute. The placeholders above are null
+// already, and an empty value means "no value" too. Another number that fails
+// to convert warns and keeps its source text in `unmapped`, so `$event.ocsf`
+// holds the source values until the OCSF record replaces it.
+let $none = [""]
+$event.ocsf = drop_null_fields({
+  eventtime: $event.fortinet.eventtime?, srcport: $event.fortinet.srcport?,
+  dstport: $event.fortinet.dstport?, transport: $event.fortinet.transport?,
+  locport: $event.fortinet.locport?, remport: $event.fortinet.remport?,
+  proto: $event.fortinet.proto?, sentbyte: $event.fortinet.sentbyte?,
+  rcvdbyte: $event.fortinet.rcvdbyte?, sentpkt: $event.fortinet.sentpkt?,
+  rcvdpkt: $event.fortinet.rcvdpkt?, duration: $event.fortinet.duration?,
+  crscore: $event.fortinet.crscore?, filesize: $event.fortinet.filesize?,
+  size: $event.fortinet.size?, xid: $event.fortinet.xid?,
+  status: $event.fortinet.status? if $event.fortinet.subtype? == "rest-api",
+})
+$event.fortinet.eventtime = int($event.fortinet.eventtime?) if $event.fortinet.eventtime? not in $none
+$event.fortinet.srcport = int($event.fortinet.srcport?) if $event.fortinet.srcport? not in $none
+$event.fortinet.dstport = int($event.fortinet.dstport?) if $event.fortinet.dstport? not in $none
+$event.fortinet.transport = int($event.fortinet.transport?) if $event.fortinet.transport? not in $none
+$event.fortinet.locport = int($event.fortinet.locport?) if $event.fortinet.locport? not in $none
+$event.fortinet.remport = int($event.fortinet.remport?) if $event.fortinet.remport? not in $none
+$event.fortinet.proto = int($event.fortinet.proto?) if $event.fortinet.proto? not in $none
+$event.fortinet.sentbyte = int($event.fortinet.sentbyte?) if $event.fortinet.sentbyte? not in $none
+$event.fortinet.rcvdbyte = int($event.fortinet.rcvdbyte?) if $event.fortinet.rcvdbyte? not in $none
+$event.fortinet.sentpkt = int($event.fortinet.sentpkt?) if $event.fortinet.sentpkt? not in $none
+$event.fortinet.rcvdpkt = int($event.fortinet.rcvdpkt?) if $event.fortinet.rcvdpkt? not in $none
+$event.fortinet.duration = int($event.fortinet.duration?) if $event.fortinet.duration? not in $none
+$event.fortinet.crscore = int($event.fortinet.crscore?) if $event.fortinet.crscore? not in $none
+$event.fortinet.filesize = int($event.fortinet.filesize?) if $event.fortinet.filesize? not in $none
+$event.fortinet.size = int($event.fortinet.size?) if $event.fortinet.size? not in $none
+$event.fortinet.xid = int($event.fortinet.xid?) if $event.fortinet.xid? not in $none
+// `status` is the HTTP status code of a REST API log and an outcome elsewhere.
+$event.fortinet.status = (string($event.fortinet.status?) if $event.fortinet.subtype? != "rest-api"
+  else int($event.fortinet.status?) if $event.fortinet.status? not in $none)
+// `date` is text, or a time when the reader inferred it.
+$event.fortinet.date = ($event.fortinet.date.format_time("%Y-%m-%d")
+  if $event.fortinet.date?.type_kind() == "time" else string($event.fortinet.date?))
+$event.fortinet.time = string($event.fortinet.time?)
+$event.fortinet.level = string($event.fortinet.level?)
+$event.fortinet.subtype = string($event.fortinet.subtype?)
+$event.fortinet.type = string($event.fortinet.type?)
+$event.fortinet.logid = string($event.fortinet.logid?)
+$event.fortinet.msg = string($event.fortinet.msg?)
+$event.fortinet.logdesc = string($event.fortinet.logdesc?)
+$event.fortinet.severity = string($event.fortinet.severity?)
+$event.fortinet.vd = string($event.fortinet.vd?)
+$event.fortinet.devname = string($event.fortinet.devname?)
+$event.fortinet.devid = string($event.fortinet.devid?)
+$event.fortinet.action = string($event.fortinet.action?)
+$event.fortinet.utmaction = string($event.fortinet.utmaction?)
+$event.fortinet.sessionid = string($event.fortinet.sessionid?)
+$event.fortinet.srcintf = string($event.fortinet.srcintf?)
+$event.fortinet.srcintfrole = string($event.fortinet.srcintfrole?)
+$event.fortinet.dstintf = string($event.fortinet.dstintf?)
+$event.fortinet.dstintfrole = string($event.fortinet.dstintfrole?)
+$event.fortinet.srccountry = string($event.fortinet.srccountry?)
+$event.fortinet.dstcountry = string($event.fortinet.dstcountry?)
+$event.fortinet.srcmac = string($event.fortinet.srcmac?)
+$event.fortinet.service = string($event.fortinet.service?)
+$event.fortinet.hostname = string($event.fortinet.hostname?)
+$event.fortinet.app = string($event.fortinet.app?)
+$event.fortinet.applist = string($event.fortinet.applist?)
+$event.fortinet.osname = string($event.fortinet.osname?)
+$event.fortinet.poluuid = string($event.fortinet.poluuid?)
+$event.fortinet.policyid = string($event.fortinet.policyid?)
+$event.fortinet.policytype = string($event.fortinet.policytype?)
+$event.fortinet.profile = string($event.fortinet.profile?)
+$event.fortinet.crlevel = string($event.fortinet.crlevel?)
+$event.fortinet.attack = string($event.fortinet.attack?)
+$event.fortinet.attackid = string($event.fortinet.attackid?)
+$event.fortinet.incidentserialno = string($event.fortinet.incidentserialno?)
+$event.fortinet.ref = string($event.fortinet.ref?)
+$event.fortinet.virus = string($event.fortinet.virus?)
+$event.fortinet.virusid = string($event.fortinet.virusid?)
+$event.fortinet.filteridx = string($event.fortinet.filteridx?)
+$event.fortinet.dlpextra = string($event.fortinet.dlpextra?)
+$event.fortinet.filtertype = string($event.fortinet.filtertype?)
+$event.fortinet.eventtype = string($event.fortinet.eventtype?)
+$event.fortinet.trandisp = string($event.fortinet.trandisp?)
+$event.fortinet.direction = string($event.fortinet.direction?)
+$event.fortinet.dir = string($event.fortinet.dir?)
+$event.fortinet.reason = string($event.fortinet.reason?)
+$event.fortinet.desc = string($event.fortinet.desc?)
+$event.fortinet.session_id = string($event.fortinet.session_id?)
+$event.fortinet.qname = string($event.fortinet.qname?)
+$event.fortinet.qclass = string($event.fortinet.qclass?)
+$event.fortinet.qtype = string($event.fortinet.qtype?)
+$event.fortinet.ipaddr = string($event.fortinet.ipaddr?)
+$event.fortinet.from = string($event.fortinet.from?)
+$event.fortinet.to = string($event.fortinet.to?)
+$event.fortinet.subject = string($event.fortinet.subject?)
+$event.fortinet.filename = string($event.fortinet.filename?)
+$event.fortinet.user = string($event.fortinet.user?)
+$event.fortinet.group = string($event.fortinet.group?)
+$event.fortinet.interface = string($event.fortinet.interface?)
+$event.fortinet.method = string($event.fortinet.method?)
+$event.fortinet.authproto = string($event.fortinet.authproto?)
+$event.fortinet.ui = string($event.fortinet.ui?)
+$event.fortinet.login = string($event.fortinet.login?)
+$event.fortinet.name = string($event.fortinet.name?)
+$event.fortinet.fctuid = string($event.fortinet.fctuid?)
+$event.fortinet.connection_type = string($event.fortinet.connection_type?)
+$event.fortinet.cfgobj = string($event.fortinet.cfgobj?)
+$event.fortinet.cfgpath = string($event.fortinet.cfgpath?)
+$event.fortinet.uuid = string($event.fortinet.uuid?)
+$event.fortinet.outintf = string($event.fortinet.outintf?)
+$event.fortinet.vpntunnel = string($event.fortinet.vpntunnel?)
+$event.fortinet.path = string($event.fortinet.path?)
+$event.fortinet.url = string($event.fortinet.url?)
+$event.fortinet.httpmethod = string($event.fortinet.httpmethod?)
+$event.fortinet.agent = string($event.fortinet.agent?)
+$event.fortinet.catdesc = string($event.fortinet.catdesc?)
+$event.fortinet.bssid = string($event.fortinet.bssid?)
+$event.fortinet.ssid = string($event.fortinet.ssid?)
+$event.fortinet.snclosest = string($event.fortinet.snclosest?)
+// FortiGate writes these fields as IP addresses only.
+$event.fortinet.srcip = ip($event.fortinet.srcip?)
+$event.fortinet.dstip = ip($event.fortinet.dstip?)
+$event.fortinet.transip = ip($event.fortinet.transip?)
+$event.fortinet.locip = ip($event.fortinet.locip?)
+$event.fortinet.remip = ip($event.fortinet.remip?)
+$event.fortinet.ip = ip($event.fortinet.ip?)
+$event.fortinet._failed = drop_null_fields({
+  eventtime: $event.ocsf.eventtime? if $event.fortinet.eventtime? == null and $event.ocsf.eventtime? not in $none,
+  srcport: $event.ocsf.srcport? if $event.fortinet.srcport? == null and $event.ocsf.srcport? not in $none,
+  dstport: $event.ocsf.dstport? if $event.fortinet.dstport? == null and $event.ocsf.dstport? not in $none,
+  transport: $event.ocsf.transport? if $event.fortinet.transport? == null and $event.ocsf.transport? not in $none,
+  locport: $event.ocsf.locport? if $event.fortinet.locport? == null and $event.ocsf.locport? not in $none,
+  remport: $event.ocsf.remport? if $event.fortinet.remport? == null and $event.ocsf.remport? not in $none,
+  proto: $event.ocsf.proto? if $event.fortinet.proto? == null and $event.ocsf.proto? not in $none,
+  sentbyte: $event.ocsf.sentbyte? if $event.fortinet.sentbyte? == null and $event.ocsf.sentbyte? not in $none,
+  rcvdbyte: $event.ocsf.rcvdbyte? if $event.fortinet.rcvdbyte? == null and $event.ocsf.rcvdbyte? not in $none,
+  sentpkt: $event.ocsf.sentpkt? if $event.fortinet.sentpkt? == null and $event.ocsf.sentpkt? not in $none,
+  rcvdpkt: $event.ocsf.rcvdpkt? if $event.fortinet.rcvdpkt? == null and $event.ocsf.rcvdpkt? not in $none,
+  duration: $event.ocsf.duration? if $event.fortinet.duration? == null and $event.ocsf.duration? not in $none,
+  crscore: $event.ocsf.crscore? if $event.fortinet.crscore? == null and $event.ocsf.crscore? not in $none,
+  filesize: $event.ocsf.filesize? if $event.fortinet.filesize? == null and $event.ocsf.filesize? not in $none,
+  size: $event.ocsf.size? if $event.fortinet.size? == null and $event.ocsf.size? not in $none,
+  xid: $event.ocsf.xid? if $event.fortinet.xid? == null and $event.ocsf.xid? not in $none,
+  status: $event.ocsf.status? if $event.fortinet.status? == null and $event.ocsf.status? not in $none,
+})
+
+// --- OCSF -------------------------------------
+
+$event.ocsf = {}
 $event.ocsf.metadata = {
   log_format: "kv",
   log_level: move $event.fortinet.level,
   log_name: move $event.fortinet.subtype,
-  original_time: f"{(move $event.fortinet.date).format_time("%Y-%m-%d")} {move $event.fortinet.time}",
-  original_event_uid: (move $event.fortinet.logid).string(),
+  original_time: f"{move $event.fortinet.date} {move $event.fortinet.time}",
+  original_event_uid: move $event.fortinet.logid,
   processed_time: now(),
   product: {
     name: "FortiGate",
@@ -137,7 +294,8 @@ match $event.ocsf.metadata.type {
 
 
 
+$event.ocsf.unmapped = move $event.fortinet._failed
 $ocsf = {
   ...$event.ocsf,
-  unmapped: $event.fortinet,
+  unmapped: {...drop_null_fields($event.fortinet), ...$event.ocsf.unmapped},
 }

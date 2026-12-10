@@ -1,0 +1,23 @@
+// The mapping yields the same OCSF event whether the CSV reader inferred types
+// or not. Each input line is parsed both ways and mapped; `unmapped` keeps what
+// the reader delivered and is not compared. `mismatched` counts the lines whose
+// two OCSF events differ. Inference drops leading zeros beyond repair, so the
+// input holds only text that survives it.
+let $header = "timestamp,most_granular_identity,identities,internal_ip,external_ip,action,query_type,response_code,domain,categories,most_granular_identity_type,identity_types,blocked_categories,rule_id,destination_countries,organization_id"
+from_file env("TENZIR_INPUT") {
+  read_lines
+}
+enumerate index
+mode = ["plain", "inferred"]
+unroll mode
+if mode == "inferred" {
+  umbrella = line.parse_csv(header=$header, infer_types=true)
+} else {
+  umbrella = line.parse_csv(header=$header)
+}
+@name = "cisco.umbrella.dns"
+cisco::umbrella::ocsf::map umbrella, ocsf
+ocsf = ocsf_cast(ocsf)
+drop ocsf.unmapped?
+summarize index, variants=distinct(ocsf.print_ndjson())
+summarize events=count(), mismatched=sum(1 if variants.length() > 1 else 0)
