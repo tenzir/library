@@ -6,7 +6,7 @@ authors:
 created: 2026-12-06T10:34:59Z
 ---
 
-The OpenSSH operators no longer infer types, and `openssh::ocsf::map` converts the values that OCSF types itself:
+The OpenSSH operators no longer infer types, and `openssh::ocsf::map` converts times, addresses, and numbers itself:
 
 - User names such as `0000`, `007`, and `1.10` keep their text in `user.name` instead of becoming `0`, `7`, and `1.1`.
 - A structured event yields the same OCSF event whether its reader inferred types or not: times, IP addresses, ports, and counts get their types, and host names, user IDs, and other text stay strings.
