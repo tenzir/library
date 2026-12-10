@@ -6,7 +6,7 @@ authors:
 created: 2026-12-06T16:14:38Z
 ---
 
-`fortinet::fortigate::ocsf::map` converts the values that OCSF types itself, so FortiGate logs parsed with a plain `parse_kv()` map completely:
+`fortinet::fortigate::ocsf::map` now converts times, addresses, and numbers itself, so FortiGate logs map the same way whether you parse them with `parse_kv()` or `parse_kv(infer_types=true)`:
 
 - Times, IP addresses, ports, byte and packet counts, and risk scores get their types, so `time`, endpoints, and traffic no longer go missing without type inference.
 - Log IDs keep their leading zero in `metadata.original_event_uid`, such as `0102043008`, and IMSIs, ICCIDs, phone numbers, and user names stay text.
