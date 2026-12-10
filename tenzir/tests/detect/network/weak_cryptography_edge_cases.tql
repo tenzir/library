@@ -1,0 +1,53 @@
+// Edge cases of the classification and of the finding, with
+// `min_severity="informational"` and a compact projection of each finding.
+// 1. SSH MAC `none` without a negotiated cipher (High).
+from {time: 2026-05-04T13:00:00Z, class_uid: 4007, activity_id: 6, protocol_ver: "2",
+      src_endpoint: {ip: 192.0.2.10, port: 55001}, dst_endpoint: {ip: 10.44.88.1, port: 22},
+      unmapped: {mac_alg: "none"}},
+     // 2. SSH MAC `none` with the RFC 5647 AEAD cipher (clean).
+     {time: 2026-05-04T13:00:01Z, class_uid: 4007, activity_id: 6, protocol_ver: "2",
+      src_endpoint: {ip: 192.0.2.10, port: 55002}, dst_endpoint: {ip: 10.44.88.2, port: 22},
+      unmapped: {mac_alg: "none", cipher_alg: "AEAD_AES_128_GCM"}},
+     // 3. ssh.com's single DES cipher (High) and a GSS-API key exchange with
+     // its mechanism suffix (Low).
+     {time: 2026-05-04T13:00:02Z, class_uid: 4007, activity_id: 6, protocol_ver: "2",
+      src_endpoint: {ip: 192.0.2.10, port: 55003}, dst_endpoint: {ip: 10.44.88.3, port: 22},
+      unmapped: {kex_alg: "gss-nistp256-sha256-toWM5Slw5Ew8Mqkay+al2g==", cipher_alg: "des-cbc@ssh.com"}},
+     // 4. ssh.com's classical key exchange (Low) and an SSH host key certificate (Medium).
+     {time: 2026-05-04T13:00:03Z, class_uid: 4007, activity_id: 6, protocol_ver: "2",
+      src_endpoint: {ip: 192.0.2.10, port: 55004}, dst_endpoint: {ip: 10.44.88.4, port: 22},
+      unmapped: {kex_alg: "diffie-hellman-group16-sha512@ssh.com", host_key_alg: "ssh-rsa-cert-v01@openssh.com"}},
+     // 5. Offers of both peers with extension and strict KEX markers: the more
+     // severe KEX offer and the first of equally weak cipher offers count (High).
+     {time: 2026-05-04T13:00:04Z, class_uid: 4007, activity_id: 6, protocol_ver: "2.0",
+      src_endpoint: {ip: 192.0.2.10, port: 55005}, dst_endpoint: {ip: 10.44.88.5, port: 22},
+      client_hassh: {algorithm: "diffie-hellman-group1-sha1,ext-info-c,kex-strict-c-v00@openssh.com;3des-cbc;hmac-sha1;none"},
+      server_hassh: {algorithm: "diffie-hellman-group14-sha1,ext-info-s,kex-strict-s-v00@openssh.com;aes128-cbc;hmac-sha1;none"}},
+     // 6. Issues in both `tls` and the upstream `proxy_tls` (High).
+     {time: 2026-05-04T13:00:05Z, class_uid: 4002, activity_id: 3,
+      src_endpoint: {ip: 192.0.2.11, port: 55006}, dst_endpoint: {ip: 198.51.100.6, port: 443},
+      tls: {version: "TLSv1.0", cipher: "TLS_RSA_WITH_AES_128_CBC_SHA"},
+      proxy_tls: {version: "SSLv3", cipher: "RC4-MD5"}},
+     // 7. The server's strong offers outweigh the client's weak ones (Low for TLS 1.2 only).
+     {time: 2026-05-04T13:00:06Z, class_uid: 4001, activity_id: 6,
+      src_endpoint: {ip: 192.0.2.11, port: 55007}, dst_endpoint: {ip: 198.51.100.7, port: 443},
+      tls: {version: "TLSv12", server_ciphers: ["TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"],
+            client_ciphers: ["TLS_RSA_WITH_RC4_128_SHA"]}},
+     // 8. A destination by hostname without port, whose SNI repeats it (High).
+     {time: 2026-05-04T13:00:07Z, class_uid: 4001, activity_id: 6,
+      dst_endpoint: {hostname: "legacy.example"}, tls: {version: "SSLv3", sni: "legacy.example"}},
+     // 9. An EdDSA certificate without subject goes by its serial (Informational).
+     {time: 2026-05-04T13:00:08Z, class_uid: 0, activity_id: 0,
+      metadata: {log_name: "x509.log", product: {name: "Zeek"}},
+      unmapped: {certificate: {serial: "0A", sig_alg: "ED25519", key_alg: "ED25519", key_length: 256}}},
+     // 10. Kerberos without endpoints and time (Medium).
+     {class_uid: 3002, activity_id: 3, auth_protocol_id: 2,
+      authentication_token: {type_id: 1, encryption_details: {algorithm: "TripleDES", algorithm_id: 2, type: "des3-cbc-sha1-kd"}}},
+     // 11. Kerberos with an algorithm ID only (clean, nothing to name).
+     {time: 2026-05-04T13:00:10Z, class_uid: 3002, activity_id: 3, auth_protocol_id: 2,
+      authentication_token: {type_id: 1, encryption_details: {algorithm_id: 1}}}
+tenzir::detect::network::weak_cryptography min_severity="informational"
+this = ocsf_cast(this)
+select severity_id, start_time?, finding_info.title, finding_info.desc,
+  traits=finding_info.traits.map(trait => f"{trait.category}: {trait.name} {trait.values.join(", ")}"),
+  evidence=evidences[0].keys()
