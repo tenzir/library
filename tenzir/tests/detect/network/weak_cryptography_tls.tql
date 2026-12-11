@@ -1,0 +1,108 @@
+// TLS and DTLS detection with `min_severity="low"` across broken (High),
+// weak/deprecated (Medium), and quantum-vulnerable key exchange (Low) tiers,
+// plus PQC-safe and missing/null negative cases.
+// 1. Suricata SSLv3 (High): SHA-1 cert fingerprint is sensor metadata, not sig_alg.
+from {time: 2026-05-04T08:00:00Z, class_uid: 4001, activity_id: 6, app_protocol_name: "tls",
+      src_endpoint: {ip: 192.0.2.10, port: 50001}, dst_endpoint: {ip: 198.51.100.1, port: 443},
+      connection_info: {protocol_name: "tcp", protocol_num: 6, direction_id: 0},
+      tls: {version: "SSLv3",
+            certificate: {issuer: "CN=Example CA", serial_number: "01:02",
+                          fingerprints: [{algorithm_id: 2, value: "98058dfb59b592fea5d4110a24db3a8ca389ea50"}]}}},
+     // 2. Suricata SSLv2 (High).
+     {time: 2026-05-04T08:00:01Z, class_uid: 4001, activity_id: 6,
+      src_endpoint: {ip: 192.0.2.10, port: 50002}, dst_endpoint: {ip: 198.51.100.2, port: 443},
+      tls: {version: "SSLv2"}},
+     // 3. Zeek TLS 1.2 + RC4 cipher + classical curve (High, multi-trait).
+     {time: 2026-05-04T08:00:02Z, class_uid: 4001, activity_id: 6,
+      src_endpoint: {ip: 192.0.2.10, port: 50003}, dst_endpoint: {ip: 198.51.100.3, port: 443, hostname: "legacy.example"},
+      tls: {version: "TLSv12", cipher: "TLS_RSA_WITH_RC4_128_SHA", sni: "legacy.example"},
+      unmapped: {curve: "secp256r1"}},
+     // 4. Broken single DES + short key_length < 112 (High).
+     {time: 2026-05-04T08:00:03Z, class_uid: 4001, activity_id: 6,
+      src_endpoint: {ip: 192.0.2.10, port: 50004}, dst_endpoint: {ip: 198.51.100.4, port: 443},
+      tls: {version: "TLSv12", cipher: "TLS_RSA_WITH_DES_CBC_SHA", key_length: 56}},
+     // 5. Broken anonymous NULL/anon cipher (High).
+     {time: 2026-05-04T08:00:04Z, class_uid: 4001, activity_id: 6,
+      src_endpoint: {ip: 192.0.2.10, port: 50005}, dst_endpoint: {ip: 198.51.100.5, port: 443},
+      tls: {version: "TLSv12", cipher: "TLS_DH_anon_WITH_AES_128_GCM_SHA256"}},
+     // 6. Offered-only broken ciphers when negotiated cipher is absent (High).
+     {time: 2026-05-04T08:00:05Z, class_uid: 4001, activity_id: 6,
+      src_endpoint: {ip: 192.0.2.10, port: 50006}, dst_endpoint: {ip: 198.51.100.6, port: 443},
+      tls: {version: "TLSv12", client_ciphers: ["TLS_RSA_WITH_RC4_128_SHA", "TLS_RSA_EXPORT_WITH_RC4_40_MD5"]}},
+     // 7. Suricata TLS 1.0 without cipher (Medium).
+     {time: 2026-05-04T08:00:06Z, class_uid: 4001, activity_id: 6,
+      src_endpoint: {ip: 192.0.2.11, port: 50007}, dst_endpoint: {ip: 198.51.100.7, port: 443},
+      tls: {version: "TLSv1", sni: "old.example"}},
+     // 8. Zeek TLS 1.2 + 3DES cipher (Medium, must NOT classify as single DES High).
+     {time: 2026-05-04T08:00:07Z, class_uid: 4001, activity_id: 6,
+      src_endpoint: {ip: 192.0.2.11, port: 50008}, dst_endpoint: {ip: 198.51.100.8, port: 443},
+      tls: {version: "TLSv12", cipher: "TLS_RSA_WITH_3DES_EDE_CBC_SHA"}},
+     // 9. Cloudflare HTTP Activity with OpenSSL implicit CBC cipher (Medium).
+     {time: 2026-05-04T08:00:08Z, class_uid: 4002, activity_id: 3,
+      src_endpoint: {ip: 192.0.2.11, port: 50009}, dst_endpoint: {ip: 198.51.100.9, port: 443},
+      tls: {version: "TLSv1.2", cipher: "ECDHE-RSA-AES128-SHA256"}},
+     // 10. Cloudflare HTTP Activity with TLS 1.3 client edge but weak TLS 1.0 upstream `proxy_tls` (Medium).
+     {time: 2026-05-04T08:00:09Z, class_uid: 4002, activity_id: 3,
+      src_endpoint: {ip: 192.0.2.11, port: 50010}, dst_endpoint: {ip: 198.51.100.10, port: 443},
+      tls: {version: "TLSv1.3", cipher: "AEAD-AES128-GCM-SHA256"},
+      proxy_tls: {version: "TLSv1.0"}},
+     // 11. Static RSA key exchange with AEAD — no forward secrecy (Medium).
+     {time: 2026-05-04T08:00:10Z, class_uid: 4001, activity_id: 6,
+      src_endpoint: {ip: 192.0.2.11, port: 50011}, dst_endpoint: {ip: 198.51.100.11, port: 443},
+      tls: {version: "TLSv12", cipher: "TLS_RSA_WITH_AES_256_GCM_SHA384"}},
+     // 12. Weak small curve secp192r1 on TLS 1.3 (Medium).
+     {time: 2026-05-04T08:00:11Z, class_uid: 4001, activity_id: 6,
+      src_endpoint: {ip: 192.0.2.11, port: 50012}, dst_endpoint: {ip: 198.51.100.12, port: 443},
+      tls: {version: "TLSv13", cipher: "TLS_AES_256_GCM_SHA384"},
+      unmapped: {curve: "secp192r1"}},
+     // 13. Zeek TLS 1.3 + classical x25519 curve (Low, is_alert: false).
+     {time: 2026-05-04T08:00:12Z, class_uid: 4001, activity_id: 6,
+      src_endpoint: {ip: 192.0.2.12, port: 50013}, dst_endpoint: {ip: 198.51.100.13, port: 443},
+      tls: {version: "TLSv13", cipher: "TLS_AES_256_GCM_SHA384", sni: "api.example"},
+      unmapped: {curve: "x25519"}},
+     // 14. Zeek TLS 1.2 + strong AEAD + secp384r1 (Low, is_alert: false).
+     {time: 2026-05-04T08:00:13Z, class_uid: 4001, activity_id: 6,
+      src_endpoint: {ip: 192.0.2.12, port: 50014}, dst_endpoint: {ip: 198.51.100.14, port: 443},
+      tls: {version: "TLSv12", cipher: "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384"},
+      unmapped: {curve: "secp384r1"}},
+     // 15. Suricata TLS 1.2 without cipher or curve (Low, is_alert: false).
+     {time: 2026-05-04T08:00:14Z, class_uid: 4001, activity_id: 6,
+      src_endpoint: {ip: 192.0.2.12, port: 50015}, dst_endpoint: {ip: 198.51.100.15, port: 443},
+      tls: {version: "TLS 1.2"}},
+     // --- Negative cases (must NOT emit findings) ---
+     // 16. PQC hybrid TLS 1.3 + X25519MLKEM768.
+     {time: 2026-05-04T08:00:15Z, class_uid: 4001, activity_id: 6,
+      src_endpoint: {ip: 192.0.2.20, port: 50016}, dst_endpoint: {ip: 198.51.100.20, port: 443},
+      tls: {version: "TLSv13", cipher: "TLS_AES_256_GCM_SHA384", sni: "pqc.example"},
+      unmapped: {curve: "X25519MLKEM768"}},
+     // 17. PQC hybrid TLS 1.3 + SecP256r1MLKEM768 + AES-128 + key_length 128.
+     {time: 2026-05-04T08:00:16Z, class_uid: 4001, activity_id: 6,
+      src_endpoint: {ip: 192.0.2.20, port: 50017}, dst_endpoint: {ip: 198.51.100.21, port: 443},
+      tls: {version: "TLSv13", cipher: "TLS_AES_128_GCM_SHA256", key_length: 128},
+      unmapped: {curve: "SecP256r1MLKEM768"}},
+     // 18. Suricata/Cloudflare TLS 1.3 without `unmapped.curve` (graceful degradation).
+     {time: 2026-05-04T08:00:17Z, class_uid: 4002, activity_id: 3,
+      src_endpoint: {ip: 192.0.2.20, port: 50018}, dst_endpoint: {ip: 198.51.100.22, port: 443},
+      tls: {version: "TLS 1.3", cipher: "AEAD-AES256-GCM-SHA384"}},
+     // 19. Client offers a strong suite alongside a legacy fallback (no negotiated cipher).
+     {time: 2026-05-04T08:00:18Z, class_uid: 4001, activity_id: 6,
+      src_endpoint: {ip: 192.0.2.20, port: 50019}, dst_endpoint: {ip: 198.51.100.23, port: 443},
+      tls: {version: "TLSv13", client_ciphers: ["TLS_AES_256_GCM_SHA384", "TLS_RSA_WITH_RC4_128_SHA"]}},
+     // 20. Explicit nulls inside `tls` and `unmapped`.
+     {time: 2026-05-04T08:00:19Z, class_uid: 4001, activity_id: 6,
+      src_endpoint: {ip: 192.0.2.20, port: 50020}, dst_endpoint: {ip: 198.51.100.24, port: 443},
+      tls: {version: null, cipher: null, key_length: null, client_ciphers: null},
+      unmapped: {curve: null}},
+     // 21. Plain HTTP with `tls: null` and non-TLS DNS event.
+     {time: 2026-05-04T08:00:20Z, class_uid: 4002, activity_id: 3,
+      src_endpoint: {ip: 192.0.2.20, port: 50021}, dst_endpoint: {ip: 198.51.100.25, port: 80},
+      tls: null},
+     {time: 2026-05-04T08:00:21Z, class_uid: 4003, activity_id: 1,
+      src_endpoint: {ip: 192.0.2.20, port: 50022}, dst_endpoint: {ip: 198.51.100.53, port: 53}},
+     // 22. Suricata lone SSLv2 ClientHello (unmapped only, no `tls` object).
+     {time: 2026-05-04T08:00:22Z, class_uid: 4001, activity_id: 6,
+      src_endpoint: {ip: 192.0.2.20, port: 50023}, dst_endpoint: {ip: 198.51.100.26, port: 443},
+      unmapped: {tls: {version: "SSLv2"}}}
+tenzir::detect::network::weak_cryptography min_severity="low"
+this = ocsf_cast(this)
+drop time, metadata.uid, finding_info.uid
