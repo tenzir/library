@@ -1,7 +1,6 @@
-# Exercise the example's notification branch against a local webhook. Replace
-# the scheduled TAXII source with a deterministic local export, the webhook
-# secret with a local listener, and the archive path with a temporary one;
-# leave the transformations and the sinks unchanged.
+# Exercise the example against a local webhook. Replace the scheduled TAXII
+# source with a deterministic local export and the webhook secret with a local
+# listener; leave the transformations and the sink unchanged.
 import json
 import os
 import threading
@@ -120,9 +119,8 @@ with TemporaryDirectory() as directory:
     root = Path(directory)
     source = root / "rules.ndjson"
     source.write_text("".join(json.dumps(record) + "\n" for record in records))
-    assert 'secret("TRUEPATTERN_WEBHOOK_URL")' in routing
-    routing = routing.replace('secret("TRUEPATTERN_WEBHOOK_URL")', f'"{url}"')
-    routing = routing.replace("/var/lib/tenzir/truepattern/rules/", f"{root}/rules/")
+    assert 'secret("WEBHOOK_URL")' in routing
+    routing = routing.replace('secret("WEBHOOK_URL")', f'"{url}"')
     body = f'from_file "{source}" {{ read_ndjson }}\n' + routing
     result = Executor.from_env(os.environ).run(body)
     assert result.returncode == 0, result.stderr.decode()
@@ -141,13 +139,6 @@ with TemporaryDirectory() as directory:
         for record in expected.values()
     )
     assert texts == wanted, (texts, wanted)
-    # All rule versions continue past the notification branch.
-    archived = [
-        json.loads(line)["osint"][0]["external_uid"]
-        for path in (root / "rules").glob("*.ndjson")
-        for line in path.read_text().splitlines()
-    ]
-    assert sorted(archived) == sorted({record["id"] for record in records}), archived
 server.shutdown()
 
 for impact in impacts:
@@ -158,4 +149,3 @@ print("description prefix alone: silent")
 print("new rules, scope without impact, values under the wrong tag: silent")
 print("superseded versions: silent")
 print("one request per update with name, change, and source")
-print("all rule versions: archived")

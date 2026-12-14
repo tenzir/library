@@ -360,11 +360,12 @@ consumers on the STIX `id` and `modified` time.
 
 ## Notify about rule changes
 
-`examples/notify-about-rule-changes.tql` tells your detection engineers when a
-rule changes in a way that matters. It polls like the routing example, selects
-the rule updates with a `high` or `critical` impact, in all formats, and posts
-each one to a webhook with the rule name, TruePattern's description of the
-change, and the upstream rule:
+The scheduled walk keeps your Sigma rules current. A second, small pipeline
+tells your detection engineers when a rule changes in a way that matters.
+`examples/notify-about-rule-changes.tql` polls for new rule versions every
+hour, selects the rule updates with a `high` or `critical` impact, in all
+formats, and posts each one to a webhook with the rule name, TruePattern's
+description of the change, and the upstream rule:
 
 ```tql
 every 1h {
@@ -374,35 +375,30 @@ every 1h {
 // The windows overlap, so drop the versions that an earlier poll delivered.
 deduplicate id, modified, create_timeout=1d
 truepattern::ocsf::normalize
-fork {
-  where metadata.tags?.map(tag =>
-    tag.name == "rule_change_impact" and tag.value in ["high", "critical"]
-  ).any()
-  // The rule name, the scope, impact, and summary of the change, and the
-  // upstream rule. Slack, Mattermost, and Google Chat webhooks accept `text`.
-  select text=f"{osint[0].related_analytics[0].name}\n{osint[0].desc.split("\n\n")[0]}\n{osint[0].src_url}"
-  each {
-    from $this
-    to_http secret("TRUEPATTERN_WEBHOOK_URL"), buffer_all=true {
-      write_json
-    }
+where metadata.tags?.map(tag =>
+  tag.name == "rule_change_impact" and tag.value in ["high", "critical"]
+).any()
+// The rule name, the scope, impact, and summary of the change, and the
+// upstream rule. Slack, Mattermost, and Google Chat webhooks accept `text`.
+select text=f"{osint[0].related_analytics[0].name}\n{osint[0].desc.split("\n\n")[0]}\n{osint[0].src_url}"
+each {
+  from $this
+  to_http secret("WEBHOOK_URL"), buffer_all=true {
+    write_json
   }
-}
-// Continue with all new rule versions, for example to archive them.
-to_file "/var/lib/tenzir/truepattern/rules/{uuid}.ndjson" {
-  write_ndjson
 }
 ```
 
-Store the webhook URL in the managed secret `TRUEPATTERN_WEBHOOK_URL`. Slack,
+Store the URL of your webhook in the managed secret `WEBHOOK_URL`. Slack,
 Mattermost, and Google Chat webhooks accept the `text` payload as is; for
 another system, adapt the `select` to the payload that it expects. To narrow
 the notifications further, add a second filter on the `rule_change_scope` tag,
 for example on `logic-fix`, `coverage-extension`, and `fp-tuning`.
 
-The notification branch only decides who hears about an update. All new rule
-versions continue past the `fork`, here into an archive, and the Sigma rule
-files take every update through the scheduled walk.
+The notification runs on its own poll, because it needs the rule versions that
+are new since the last poll, while the rule files need a complete walk. It only
+decides who hears about an update: the walk still feeds every rule version to
+the rule files and the catalog.
 
 ## Test the package
 
