@@ -318,45 +318,41 @@ branch, including the fallback for other formats, routes rules regardless of
 whether license metadata is present:
 
 ```tql
-every 1h {
+cron "0 0 * * * *" {
   truepattern::feed credential=secret("TRUEPATTERN_CREDENTIAL"), added_after=now() - 2h
   truepattern::latest
   where pattern_type != "sigma"
-}
-// The windows overlap, so drop the versions that an earlier poll delivered.
-deduplicate id, modified, create_timeout=1d
-truepattern::ocsf::normalize
-match osint[0].detection_pattern_type {
-  "splunk" => {
-    to_file "/var/lib/tenzir/truepattern/rules/splunk/{uuid}.ndjson" {
-      write_ndjson
+  truepattern::ocsf::normalize
+  match osint[0].detection_pattern_type {
+    "splunk" => {
+      to_file "/var/lib/tenzir/truepattern/rules/splunk/{uuid}.ndjson" {
+        write_ndjson
+      }
     }
-  }
-  "kql" | "sentinel" => {
-    to_file "/var/lib/tenzir/truepattern/rules/kql/{uuid}.ndjson" {
-      write_ndjson
+    "kql" | "sentinel" => {
+      to_file "/var/lib/tenzir/truepattern/rules/kql/{uuid}.ndjson" {
+        write_ndjson
+      }
     }
-  }
-  "yara" => {
-    to_file "/var/lib/tenzir/truepattern/rules/yara/{uuid}.ndjson" {
-      write_ndjson
+    "yara" => {
+      to_file "/var/lib/tenzir/truepattern/rules/yara/{uuid}.ndjson" {
+        write_ndjson
+      }
     }
-  }
-  _ => {
-    to_file "/var/lib/tenzir/truepattern/rules/other/{uuid}.ndjson" {
-      write_ndjson
+    _ => {
+      to_file "/var/lib/tenzir/truepattern/rules/other/{uuid}.ndjson" {
+        write_ndjson
+      }
     }
   }
 }
 ```
 
 TruePattern currently imports new rules daily, so polling every hour picks up
-changes promptly. `every` runs the first poll when the pipeline starts. Each
-poll looks back two hours, which covers a failed poll but makes consecutive
-windows overlap, so `deduplicate` drops the rule versions that an earlier poll
-already delivered. It keeps that state in memory: after a restart, the first
-poll can deliver the versions of the last two hours again, so key downstream
-consumers on the STIX `id` and `modified` time.
+changes promptly. Each poll looks back two hours, which covers a failed poll
+but makes consecutive windows overlap. A poll can therefore deliver a rule
+version that an earlier poll already delivered, so key downstream consumers on
+the STIX `id` and `modified` time.
 
 ## Notify about rule changes
 

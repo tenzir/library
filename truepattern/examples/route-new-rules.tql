@@ -6,34 +6,34 @@ description: |
   Routes rules regardless of whether license metadata is present.
 ---
 
-// Each poll looks back two hours, so a failed poll loses nothing.
-every 1h {
+// Polls hourly and looks back two hours, so a failed poll loses nothing. The
+// windows overlap, so consumers can receive a rule version twice: key on the
+// STIX `id` and `modified` time.
+cron "0 0 * * * *" {
   truepattern::feed credential=secret("TRUEPATTERN_CREDENTIAL"), added_after=now() - 2h
   truepattern::latest
   where pattern_type != "sigma"
-}
-// The windows overlap, so drop the versions that an earlier poll delivered.
-deduplicate id, modified, create_timeout=1d
-truepattern::ocsf::normalize
-match osint[0].detection_pattern_type {
-  "splunk" => {
-    to_file "/var/lib/tenzir/truepattern/rules/splunk/{uuid}.ndjson" {
-      write_ndjson
+  truepattern::ocsf::normalize
+  match osint[0].detection_pattern_type {
+    "splunk" => {
+      to_file "/var/lib/tenzir/truepattern/rules/splunk/{uuid}.ndjson" {
+        write_ndjson
+      }
     }
-  }
-  "kql" | "sentinel" => {
-    to_file "/var/lib/tenzir/truepattern/rules/kql/{uuid}.ndjson" {
-      write_ndjson
+    "kql" | "sentinel" => {
+      to_file "/var/lib/tenzir/truepattern/rules/kql/{uuid}.ndjson" {
+        write_ndjson
+      }
     }
-  }
-  "yara" => {
-    to_file "/var/lib/tenzir/truepattern/rules/yara/{uuid}.ndjson" {
-      write_ndjson
+    "yara" => {
+      to_file "/var/lib/tenzir/truepattern/rules/yara/{uuid}.ndjson" {
+        write_ndjson
+      }
     }
-  }
-  _ => {
-    to_file "/var/lib/tenzir/truepattern/rules/other/{uuid}.ndjson" {
-      write_ndjson
+    _ => {
+      to_file "/var/lib/tenzir/truepattern/rules/other/{uuid}.ndjson" {
+        write_ndjson
+      }
     }
   }
 }

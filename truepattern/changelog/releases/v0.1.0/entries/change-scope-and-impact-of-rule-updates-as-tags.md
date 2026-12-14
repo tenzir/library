@@ -30,4 +30,3 @@ The tags decide who hears about an update, not which rules run: keep feeding eve
 - `osint.desc` and enriched findings stay the same.
 - The change metadata that the tags cover no longer appears under `unmapped`.
 - The new example `update-sigma-rules-and-notify-important-changes.tql` is `update-sigma-rules.tql` with a notification added: the same walk that keeps the Sigma rule files current posts the updates with a `high` or `critical` impact to a webhook, such as a chat channel.
-- The example `route-new-rules.tql`, which exists since the first release, now polls with `every 1h` in place of a fixed `cron` time and no longer delivers a rule version twice.

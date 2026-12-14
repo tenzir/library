@@ -8,15 +8,11 @@ from tempfile import TemporaryDirectory
 
 package = Path(os.environ["TENZIR_PACKAGE_ROOT"])
 example = (package / "examples" / "route-new-rules.tql").read_text()
-pipeline = example[example.index("every 1h {"):].strip()
+pipeline = example[example.index('cron "'):].strip()
 assert pipeline in (package / "README.md").read_text(), "README example drifted"
 assert 'credential=secret("TRUEPATTERN_CREDENTIAL"),' in pipeline
 assert "added_after=now() - 2h" in pipeline
-# The poll ends with the closing brace of `every`; everything after it routes.
-poll, routing = pipeline.split("\n}\n", 1)
-steps = [line.strip() for line in poll.splitlines()[2:]]
-assert steps[0] == "truepattern::latest", steps
-routing = "\n".join(steps) + "\n" + routing
+routing = "  truepattern::latest\n" + pipeline.split("  truepattern::latest\n", 1)[1].rsplit("\n}", 1)[0]
 
 formats = ["sigma", "splunk", "kql", "sentinel", "yara", "sublime-security", "future-format"]
 # External references retain their required STIX source_name; license fields
