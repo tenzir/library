@@ -1,22 +1,26 @@
-# Exercise the example's routing body with real file input and output.
-# Replace the scheduled TAXII source with a deterministic local export and
-# redirect the output path; leave the transformations and the sink unchanged.
+# Exercise the rule-change branch of the routing example with real file input
+# and output. Replace the scheduled TAXII source with a deterministic local
+# export and redirect the output paths; leave the transformations and the
+# sinks unchanged.
 import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 package = Path(os.environ["TENZIR_PACKAGE_ROOT"])
-example = (package / "examples" / "route-rule-changes.tql").read_text()
-pipeline = example[example.index('cron "'):].strip()
+example = (package / "examples" / "route-new-rules.tql").read_text()
+pipeline = example[example.index("every 1h {"):].strip()
 assert pipeline in (package / "README.md").read_text(), "README example drifted"
 assert 'credential=secret("TRUEPATTERN_CREDENTIAL"),' in pipeline
 assert "added_after=now() - 2h" in pipeline
-routing = "  truepattern::latest\n" + pipeline.split("  truepattern::latest\n", 1)[1].rsplit("\n}", 1)[0]
+# The poll ends with the closing brace of `every`; everything after it routes.
+poll, routing = pipeline.split("\n}\n", 1)
+assert poll.endswith("  truepattern::latest"), poll
+routing = "truepattern::latest\n" + routing
 
 CHANGE = "extension-definition--422c6358-6f21-47af-b18a-0eaf14d7f839"
 TOPLEVEL = "extension-definition--7befab2b-2eb1-48d2-ae7c-bd77457ee4e5"
-# The published value sets, plus a scope that only legacy prefixes use.
+# The published value sets, plus a scope outside them.
 scopes = [
     "lifecycle", "logic-fix", "coverage-extension", "fp-tuning",
     "indicator-refresh", "data-source-change", "alert-output", "performance",
@@ -64,7 +68,7 @@ for scope in scopes:
 # The filter applies to every rule format, Sigma included.
 for format in ["sigma", "kql", "yara", "future-format"]:
     add(f"format-{format}", True, format=format, **extension("logic-fix", "high"))
-# The other two sources of the change metadata.
+# The top-level properties count; the description prefix alone does not.
 add(
     "toplevel", True,
     x_truepattern_change_scope="fp-tuning",
@@ -72,12 +76,8 @@ add(
     extensions={TOPLEVEL: {"extension_type": "toplevel-property-extension"}},
 )
 add(
-    "prefix", True,
+    "prefix", False,
     description="Scope: coverage-extension | Impact: high\nChange: Synthetic change.\n\nDetects synthetic activity.",
-)
-add(
-    "prefix-low", False,
-    description="Scope: coverage-extension | Impact: low\nChange: Synthetic change.\n\nDetects synthetic activity.",
 )
 # Events without both tags never pass, and a value only counts under its tag.
 add("new-rule", False)
@@ -93,6 +93,7 @@ with TemporaryDirectory() as directory:
     source = root / "rules.ndjson"
     source.write_text("".join(json.dumps(record) + "\n" for record in records))
     routing = routing.replace("/var/lib/tenzir/truepattern/rule-changes/", f"{root}/output/")
+    routing = routing.replace("/var/lib/tenzir/truepattern/rules/", f"{root}/rules/")
     body = f'from_file "{source}" {{ read_ndjson }}\n' + routing
     executor = Executor.from_env(os.environ)
     # A second poll must create new files rather than overwrite the first poll.
@@ -116,7 +117,8 @@ for scope in scopes:
     kept = [impact for impact in impacts if f"indicator--{scope}-{impact}" in expected]
     print(f"{scope}: {', '.join(kept) if kept else 'dropped'}")
 print("sigma and other formats: kept")
-print("top-level properties and description prefix: kept")
+print("top-level properties: kept")
+print("description prefix alone: dropped")
 print("new rules, single tags, values under the wrong tag: dropped")
 print("superseded versions: dropped")
 print("repeated polls: separate files")

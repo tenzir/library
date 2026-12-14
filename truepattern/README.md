@@ -126,15 +126,12 @@ where metadata.tags?.map(tag =>
 ).any()
 ```
 
-Updates published since December 2, 2026 state both values in structured
-change metadata. For earlier updates, the operator reads them from the
-`Scope: … | Impact: …` line that starts the description, and passes the
-values through as written. Those earlier updates use an older set of scopes,
-`coverage`, `metadata`, and `performance`, so a filter on the current values
-only matches updates published since then. A new rule has no change metadata and gets no
-tags. The description of the change stays in `osint.desc`, in front of the
-rule description. Findings don't change: `truepattern::enrich` adds no tags,
-and the `osint.desc` of a finding still shows the change text.
+TruePattern publishes this structured change metadata since December 2, 2026.
+Earlier updates only describe their change in the description text and get no
+tags, and neither does a new rule. The description of the change stays in
+`osint.desc`, in front of the rule description. Findings don't change:
+`truepattern::enrich` adds no tags, and the `osint.desc` of a finding still
+shows the change text.
 
 ## Run the Sigma rules
 
@@ -304,69 +301,37 @@ after their last update. `truepattern::enrich` looks up the ID and adds:
 Sigma rules without an ID get no catalog entry, so their findings stay
 unenriched.
 
-## Route rules in other formats
+## Route new rule versions
 
-Tenzir does not execute Splunk, KQL, YARA, Sublime Security, and the other
-formats. `examples/route-new-rules.tql` polls for new rule versions every hour
-and archives them as OCSF NDJSON files by format. The files retain the rule
-text, metadata, and license references; they do not install rules in Splunk,
-Sentinel, or other engines. Replace each file sink with your deployment
-integration as needed, after evaluating the applicable terms. Every output
-branch, including the fallback for other formats, routes rules regardless of
-whether license metadata is present:
+`examples/route-new-rules.tql` polls for new rule versions every hour and
+routes them in two ways.
+
+First, it keeps the updates that change what a rule detects in a way that
+matters: an impact of `high` or `critical` and a scope of `logic-fix`,
+`coverage-extension`, or `fp-tuning`. It writes them as OCSF NDJSON files, for
+rules in all formats, Sigma included. Replace the file sink with a
+notification or a ticket to tell your detection engineers about them, and
+adapt the two value lists to the changes that you want to see. New rules never
+pass this filter.
+
+Second, it archives the rules that Tenzir does not execute, such as Splunk,
+KQL, YARA, and Sublime Security rules, as OCSF NDJSON files by format. The
+files retain the rule text, metadata, and license references; they do not
+install rules in Splunk, Sentinel, or other engines. Replace each file sink
+with your deployment integration as needed, after evaluating the applicable
+terms. Every output branch, including the fallback for other formats, routes
+rules regardless of whether license metadata is present:
 
 ```tql
-cron "0 0 * * * *" {
+every 1h {
   truepattern::feed credential=secret("TRUEPATTERN_CREDENTIAL"), added_after=now() - 2h
   truepattern::latest
-  where pattern_type != "sigma"
-  truepattern::ocsf::normalize
-  match osint[0].detection_pattern_type {
-    "splunk" => {
-      to_file "/var/lib/tenzir/truepattern/rules/splunk/{uuid}.ndjson" {
-        write_ndjson
-      }
-    }
-    "kql" | "sentinel" => {
-      to_file "/var/lib/tenzir/truepattern/rules/kql/{uuid}.ndjson" {
-        write_ndjson
-      }
-    }
-    "yara" => {
-      to_file "/var/lib/tenzir/truepattern/rules/yara/{uuid}.ndjson" {
-        write_ndjson
-      }
-    }
-    _ => {
-      to_file "/var/lib/tenzir/truepattern/rules/other/{uuid}.ndjson" {
-        write_ndjson
-      }
-    }
-  }
 }
-```
-
-TruePattern currently imports new rules daily, so polling every hour picks up
-changes promptly. Each poll looks back two hours, which covers a failed poll
-but makes consecutive windows overlap. A poll can therefore deliver a rule
-version that an earlier poll already delivered, so key downstream consumers on
-the STIX `id` and `modified` time.
-
-## Route significant rule changes
-
-`examples/route-rule-changes.tql` polls the same way, but keeps only the
-updates that change what a rule detects in a way that matters: an impact of
-`high` or `critical` and a scope of `logic-fix`, `coverage-extension`, or
-`fp-tuning`. It covers rules in all formats, Sigma included, and writes the
-updates as OCSF NDJSON files, for example to review them before the next
-deployment:
-
-```tql
-cron "0 0 * * * *" {
-  truepattern::feed credential=secret("TRUEPATTERN_CREDENTIAL"), added_after=now() - 2h
-  truepattern::latest
-  truepattern::ocsf::normalize
-  // Only updates carry the change tags, so new rules don't pass.
+// The windows overlap, so drop the versions that an earlier poll delivered.
+deduplicate id, modified, create_timeout=1d
+truepattern::ocsf::normalize
+// Only updates carry the change tags, so new rules don't pass these filters.
+fork {
   where metadata.tags?.map(tag =>
     tag.name == "rule_change_impact" and tag.value in ["high", "critical"]
   ).any()
@@ -378,10 +343,40 @@ cron "0 0 * * * *" {
     write_ndjson
   }
 }
+match osint[0].detection_pattern_type {
+  "sigma" => {
+    discard
+  }
+  "splunk" => {
+    to_file "/var/lib/tenzir/truepattern/rules/splunk/{uuid}.ndjson" {
+      write_ndjson
+    }
+  }
+  "kql" | "sentinel" => {
+    to_file "/var/lib/tenzir/truepattern/rules/kql/{uuid}.ndjson" {
+      write_ndjson
+    }
+  }
+  "yara" => {
+    to_file "/var/lib/tenzir/truepattern/rules/yara/{uuid}.ndjson" {
+      write_ndjson
+    }
+  }
+  _ => {
+    to_file "/var/lib/tenzir/truepattern/rules/other/{uuid}.ndjson" {
+      write_ndjson
+    }
+  }
+}
 ```
 
-Adapt the two value lists to the changes that you want to see. New rules
-never pass this filter; `examples/route-new-rules.tql` routes them.
+TruePattern currently imports new rules daily, so polling every hour picks up
+changes promptly. `every` runs the first poll when the pipeline starts. Each
+poll looks back two hours, which covers a failed poll but makes consecutive
+windows overlap, so `deduplicate` drops the rule versions that an earlier poll
+already delivered. It keeps that state in memory: after a restart, the first
+poll can deliver the versions of the last two hours again, so key downstream
+consumers on the STIX `id` and `modified` time.
 
 ## Test the package
 

@@ -17,17 +17,13 @@ description: |
   classification of the change to `metadata.tags`: the tag `rule_change_scope`
   names the kind of change, such as `logic-fix` or `fp-tuning`, and the tag
   `rule_change_impact` rates its effect from `negligible` to `critical`. The
-  values come from the indicator's change metadata, or, for updates that
-  predate it, from the `Scope: … | Impact: …` prefix of the description. A new
-  rule has no change metadata and gets no tags. The change text stays in
-  `osint.desc`.
+  values come from the indicator's structured change metadata, which
+  TruePattern publishes since December 2, 2026. Earlier updates and new rules
+  have no such metadata and get no tags. The change text stays in `osint.desc`.
 ---
 
 let $change_extension = "extension-definition--422c6358-6f21-47af-b18a-0eaf14d7f839"
 let $toplevel_extension = "extension-definition--7befab2b-2eb1-48d2-ae7c-bd77457ee4e5"
-// Updates that predate the structured change metadata only state the scope
-// and the impact in a description prefix. Any other description yields nulls.
-let $change_prefix = r"Scope: (?<scope>[^|\r\n]+) \| Impact: (?<impact>[^\r\n]+)\r?\nChange: .*|.*"
 
 stix::ocsf::normalize
 metadata.product = {
@@ -46,19 +42,18 @@ osint = osint.map(rule => {
   src_url: unmapped.external_references?.where(ref => ref.source_name == "rule-source").first().url?,
   vendor_name: "TruePattern",
 })
-// An update states the scope and the impact of its change up to three times.
-// Prefer the property extension, then the top-level properties, then the
-// description prefix. The values pass through as supplied.
+// An update states the scope and the impact of its change in a property
+// extension and in top-level properties. Prefer the extension. The values pass
+// through as supplied.
 _extension = unmapped.extensions?[$change_extension]?
-_prefix = osint[0].desc?.parse_grok($change_prefix)
 _tags = [
   {
     name: "rule_change_scope",
-    value: _extension.scope? else unmapped.x_truepattern_change_scope? else _prefix.scope?,
+    value: _extension.scope? else unmapped.x_truepattern_change_scope?,
   },
   {
     name: "rule_change_impact",
-    value: _extension.impact? else unmapped.x_truepattern_change_impact? else _prefix.impact?,
+    value: _extension.impact? else unmapped.x_truepattern_change_impact?,
   },
 ].where(tag => tag.value != null)
 if _tags != [] {
@@ -66,7 +61,7 @@ if _tags != [] {
 }
 // The change summary also leads `osint.desc`, so drop the consumed properties
 // and keep the extensions of other publishers.
-drop _extension, _prefix, _tags, unmapped.name,
+drop _extension, _tags, unmapped.name,
   unmapped.x_truepattern_change_scope?,
   unmapped.x_truepattern_change_impact?,
   unmapped.x_truepattern_change_summary?,

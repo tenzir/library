@@ -8,11 +8,14 @@ from tempfile import TemporaryDirectory
 
 package = Path(os.environ["TENZIR_PACKAGE_ROOT"])
 example = (package / "examples" / "route-new-rules.tql").read_text()
-pipeline = example[example.index('cron "'):].strip()
+pipeline = example[example.index("every 1h {"):].strip()
 assert pipeline in (package / "README.md").read_text(), "README example drifted"
 assert 'credential=secret("TRUEPATTERN_CREDENTIAL"),' in pipeline
 assert "added_after=now() - 2h" in pipeline
-routing = "  truepattern::latest\n" + pipeline.split("  truepattern::latest\n", 1)[1].rsplit("\n}", 1)[0]
+# The poll ends with the closing brace of `every`; everything after it routes.
+poll, routing = pipeline.split("\n}\n", 1)
+assert poll.endswith("  truepattern::latest"), poll
+routing = "truepattern::latest\n" + routing
 
 formats = ["sigma", "splunk", "kql", "sentinel", "yara", "sublime-security", "future-format"]
 # External references retain their required STIX source_name; license fields
@@ -54,6 +57,7 @@ with TemporaryDirectory() as directory:
     source = root / "rules.ndjson"
     source.write_text("".join(json.dumps(record) + "\n" for record in records))
     routing = routing.replace("/var/lib/tenzir/truepattern/rules/", f"{root}/output/")
+    routing = routing.replace("/var/lib/tenzir/truepattern/rule-changes/", f"{root}/changes/")
     body = f'from_file "{source}" {{ read_ndjson infer_types=true }}\n' + routing
     executor = Executor.from_env(os.environ)
     # A second poll must create new files rather than overwrite the first poll.

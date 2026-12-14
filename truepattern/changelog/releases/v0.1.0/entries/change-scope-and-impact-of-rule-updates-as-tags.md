@@ -24,8 +24,8 @@ where metadata.tags?.map(tag =>
 ).any()
 ```
 
-- The values come from the structured change metadata that TruePattern publishes since December 2, 2026, and from the `Scope: … | Impact: …` description prefix for earlier updates.
-- New rules get no tags.
+- The values come from the structured change metadata that TruePattern publishes since December 2, 2026. Earlier updates and new rules get no tags.
 - `osint.desc` and enriched findings stay the same.
 - The change metadata that the tags cover no longer appears under `unmapped`.
-- The new example `route-rule-changes.tql` writes the updates with a `high` or `critical` impact and a `logic-fix`, `coverage-extension`, or `fp-tuning` scope to NDJSON files.
+- The example `route-new-rules.tql` now also writes the updates with a `high` or `critical` impact and a `logic-fix`, `coverage-extension`, or `fp-tuning` scope to their own NDJSON files.
+- That example now polls with `every 1h` and drops rule versions that an earlier poll already delivered.
