@@ -17,4 +17,4 @@ Rule updates now carry TruePattern's classification of the change as tags, so yo
 - The change metadata that the tags cover no longer appears under `unmapped`.
 - The new example `route-rule-changes.tql` writes the updates with a `high` or `critical` impact and a `logic-fix`, `coverage-extension`, or `fp-tuning` scope to NDJSON files.
 
-*By @zedoraps.*
+*By @zedoraps in #302.*

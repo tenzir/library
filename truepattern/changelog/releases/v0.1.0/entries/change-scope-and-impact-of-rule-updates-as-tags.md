@@ -3,6 +3,8 @@ title: Change scope and impact of rule updates as tags
 type: feature
 authors:
   - zedoraps
+prs:
+  - 302
 created: 2026-12-14T15:54:30.056818Z
 ---
 
