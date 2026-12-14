@@ -134,7 +134,8 @@ stay current.
 TruePattern publishes this structured change metadata since December 2, 2026.
 Earlier updates only describe their change in the description text and get no
 tags, and neither does a new rule. The description of the change stays in
-`osint.desc`, in front of the rule description. Findings don't change:
+`osint.desc`, in front of the rule description, and its summary sentence is
+also available on its own as `unmapped.x_truepattern_change_summary`. Findings don't change:
 `truepattern::enrich` adds no tags, and the `osint.desc` of a finding still
 shows the change text.
 
