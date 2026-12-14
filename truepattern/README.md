@@ -115,16 +115,21 @@ operator adds that classification as two entries to `metadata.tags`:
 }
 ```
 
-Filter on a tag to keep the updates that you want to see, for example those
-with a high or critical impact. Events without the tag, such as new rules,
-don't pass:
+Use the tags to notify your detection engineers about the rule updates that
+matter to them, for example those with a high or critical impact. Events
+without the tag, such as new rules, aren't selected:
 
 ```tql
 truepattern::ocsf::normalize
 where metadata.tags?.map(tag =>
   tag.name == "rule_change_impact" and tag.value in ["high", "critical"]
 ).any()
+// Send the selected updates to a chat channel or a ticket queue.
 ```
+
+The tags decide who hears about an update, not which rules run. Keep feeding
+every rule version to the rule files and the catalog, so that your detections
+stay current.
 
 TruePattern publishes this structured change metadata since December 2, 2026.
 Earlier updates only describe their change in the description text and get no
@@ -306,13 +311,14 @@ unenriched.
 `examples/route-new-rules.tql` polls for new rule versions every hour and
 routes them in two ways.
 
-First, it keeps the updates that change what a rule detects in a way that
-matters: an impact of `high` or `critical` and a scope of `logic-fix`,
-`coverage-extension`, or `fp-tuning`. It writes them as OCSF NDJSON files, for
-rules in all formats, Sigma included. Replace the file sink with a
-notification or a ticket to tell your detection engineers about them, and
-adapt the two value lists to the changes that you want to see. New rules never
-pass this filter.
+First, it selects the updates that your detection engineers should hear
+about: those that change what a rule detects, with an impact of `high` or
+`critical` and a scope of `logic-fix`, `coverage-extension`, or `fp-tuning`.
+It writes them as OCSF NDJSON files, for rules in all formats, Sigma included.
+Replace the file sink with a notification, such as a chat message or a ticket,
+and adapt the two value lists to the changes that your team wants to hear
+about. New rules are never selected. This branch only notifies: it does not
+decide which rules run or which rules the second branch archives.
 
 Second, it archives the rules that Tenzir does not execute, such as Splunk,
 KQL, YARA, and Sublime Security rules, as OCSF NDJSON files by format. The
@@ -330,7 +336,8 @@ every 1h {
 // The windows overlap, so drop the versions that an earlier poll delivered.
 deduplicate id, modified, create_timeout=1d
 truepattern::ocsf::normalize
-// Only updates carry the change tags, so new rules don't pass these filters.
+// Select the updates to notify your detection engineers about. Only updates
+// carry the change tags, so new rules are never selected.
 fork {
   where metadata.tags?.map(tag =>
     tag.name == "rule_change_impact" and tag.value in ["high", "critical"]
