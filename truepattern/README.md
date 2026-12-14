@@ -360,24 +360,40 @@ consumers on the STIX `id` and `modified` time.
 
 ## Notify about rule changes
 
-The scheduled walk keeps your Sigma rules current. A second, small pipeline
-tells your detection engineers when a rule changes in a way that matters.
-`examples/notify-about-rule-changes.tql` polls for new rule versions every
-hour, selects the rule updates with a `high` or `critical` impact, in all
-formats, and posts each one to a webhook with the rule name, TruePattern's
-description of the change, and the upstream rule:
+The walk that keeps your Sigma rules current already fetches every rule, so it
+can also tell your detection engineers when a rule changes in a way that
+matters. `examples/update-sigma-rules-and-notify-important-changes.tql` is
+`examples/update-sigma-rules.tql` with that notification added: it posts the
+rule updates with a `high` or `critical` impact, in all formats, to a webhook,
+with the rule name, TruePattern's description of the change, and the upstream
+rule. Use it in place of `update-sigma-rules.tql`:
 
 ```tql
-every 1h {
-  truepattern::feed credential=secret("TRUEPATTERN_CREDENTIAL"), added_after=now() - 2h
+cron "0 0 6 * * *" {
+  truepattern::feed credential=secret("TRUEPATTERN_CREDENTIAL")
+  fork {
+    // Only Security-service rules with no additional logsource constraints.
+    fork {
+      truepattern::sigma::update_rules path="/var/lib/tenzir/truepattern/sigma-windows-security.yaml",
+        logsource={product: "windows", service: "security"}
+      discard
+    }
+    // The complete rule file, whose rules also feed the catalog.
+    truepattern::sigma::update_rules path="/var/lib/tenzir/truepattern/sigma.yaml"
+    truepattern::ocsf::normalize
+    truepattern::update_context
+  }
   truepattern::latest
 }
-// The windows overlap, so drop the versions that an earlier poll delivered.
-deduplicate id, modified, create_timeout=1d
+// Every walk returns every rule, so only let the rule versions pass that no
+// earlier walk delivered.
+deduplicate id, modified
 truepattern::ocsf::normalize
 where metadata.tags?.map(tag =>
   tag.name == "rule_change_impact" and tag.value in ["high", "critical"]
 ).any()
+// The first walk after a start sees every rule: only announce recent changes.
+where osint[0].modified_time > now() - 30d
 // Post each update with our `slack` package, or to any other webhook as shown
 // here.
 select text=f"{osint[0].related_analytics[0].name}\n{osint[0].desc.split("\n\n")[0]}\n{osint[0].src_url}"
@@ -395,10 +411,11 @@ another system, adapt the `select` to the payload that it expects. To narrow
 the notifications further, add a second filter on the `rule_change_scope` tag,
 for example on `logic-fix`, `coverage-extension`, and `fp-tuning`.
 
-The notification runs on its own poll, because it needs the rule versions that
-are new since the last poll, while the rule files need a complete walk. It only
-decides who hears about an update: the walk still feeds every rule version to
-the rule files and the catalog.
+The notification only decides who hears about an update: the `fork` still
+feeds every rule version to the rule files and the catalog. `deduplicate`
+remembers in memory which rule versions an earlier walk delivered. After a
+restart, the first walk sees every rule again, so the pipeline only announces
+changes of the last 30 days, and can announce those once more.
 
 ## Test the package
 
