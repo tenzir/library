@@ -26,15 +26,15 @@ cron "0 0 6 * * *" {
   }
   truepattern::latest
 }
-// The rule files need the complete feed, so every walk fetches all rules
-// again. Only let the rule versions pass that no earlier walk delivered.
-deduplicate id, modified
 truepattern::ocsf::normalize
 where metadata.tags?.map(tag =>
   tag.name == "rule_change_impact" and tag.value in ["high", "critical"]
 ).any()
-// The first walk after a start sees every rule: only announce recent changes.
+// The rule files need the complete feed, so every walk fetches all rules
+// again. Select the recent changes and drop those that an earlier walk
+// delivered.
 where osint[0].modified_time > now() - 30d
+deduplicate {id: osint[0].external_uid, modified: osint[0].modified_time}, create_timeout=31d
 // Post each update with our `slack` package, or to any other webhook as shown
 // here.
 select text=f"{osint[0].related_analytics[0].name}\n{osint[0].desc.split("\n\n")[0]}\n{osint[0].src_url}"

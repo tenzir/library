@@ -385,15 +385,15 @@ cron "0 0 6 * * *" {
   }
   truepattern::latest
 }
-// The rule files need the complete feed, so every walk fetches all rules
-// again. Only let the rule versions pass that no earlier walk delivered.
-deduplicate id, modified
 truepattern::ocsf::normalize
 where metadata.tags?.map(tag =>
   tag.name == "rule_change_impact" and tag.value in ["high", "critical"]
 ).any()
-// The first walk after a start sees every rule: only announce recent changes.
+// The rule files need the complete feed, so every walk fetches all rules
+// again. Select the recent changes and drop those that an earlier walk
+// delivered.
 where osint[0].modified_time > now() - 30d
+deduplicate {id: osint[0].external_uid, modified: osint[0].modified_time}, create_timeout=31d
 // Post each update with our `slack` package, or to any other webhook as shown
 // here.
 select text=f"{osint[0].related_analytics[0].name}\n{osint[0].desc.split("\n\n")[0]}\n{osint[0].src_url}"
@@ -412,10 +412,12 @@ the notifications further, add a second filter on the `rule_change_scope` tag,
 for example on `logic-fix`, `coverage-extension`, and `fp-tuning`.
 
 The notification only decides who hears about an update: the `fork` still
-feeds every rule version to the rule files and the catalog. `deduplicate`
-remembers in memory which rule versions an earlier walk delivered. After a
-restart, the first walk sees every rule again, so the pipeline only announces
-changes of the last 30 days, and can announce those once more.
+feeds every rule version to the rule files and the catalog. The pipeline first
+selects the important changes of the last 30 days, so `deduplicate` only
+remembers those few rule versions to drop the ones that an earlier walk
+delivered. The window is wide because TruePattern can import a rule version
+days after its upstream change. After a restart, that memory is empty, and the
+first walk can announce the changes of the last 30 days once more.
 
 ## Test the package
 
