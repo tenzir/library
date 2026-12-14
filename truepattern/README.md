@@ -92,6 +92,39 @@ and the rule name in `osint.related_analytics`. For Sigma rules, the analytic
 also carries the Sigma rule ID. The required `osint.value` stays null, because
 a detection rule has no single observable value.
 
+For an update of an existing rule, TruePattern classifies the change, and the
+operator adds that classification as two entries to `metadata.tags`:
+
+- `rule_change_scope` names the kind of change: `lifecycle`, `logic-fix`,
+  `coverage-extension`, `fp-tuning`, `indicator-refresh`,
+  `data-source-change`, `alert-output`, `performance`, `classification`,
+  `documentation`, `housekeeping`, or `unclear`.
+- `rule_change_impact` rates the effect of the change: `negligible`, `low`,
+  `medium`, `high`, or `critical`.
+
+```tql
+{
+  metadata: {
+    tags: [
+      {name: "rule_change_scope", value: "coverage-extension"},
+      {name: "rule_change_impact", value: "high"},
+    ],
+    // …
+  },
+  // …
+}
+```
+
+Updates published since December 2, 2026 state both values in structured
+change metadata. For earlier updates, the operator reads them from the
+`Scope: … | Impact: …` line that starts the description, and passes the
+values through as written. Those earlier updates use an older set of scopes,
+`coverage`, `metadata`, and `performance`, so a filter on the current values
+only matches updates published since then. A new rule has no change metadata and gets no
+tags. The description of the change stays in `osint.desc`, in front of the
+rule description. Findings don't change: `truepattern::enrich` adds no tags,
+and the `osint.desc` of a finding still shows the change text.
+
 ## Run the Sigma rules
 
 `examples/update-sigma-rules.tql` walks the feed daily and keeps the rule
@@ -307,6 +340,37 @@ changes promptly. Each poll looks back two hours, which covers a failed poll
 but makes consecutive windows overlap. A poll can therefore deliver a rule
 version that an earlier poll already delivered, so key downstream consumers on
 the STIX `id` and `modified` time.
+
+## Route significant rule changes
+
+`examples/route-rule-changes.tql` polls the same way, but keeps only the
+updates that change what a rule detects in a way that matters: an impact of
+`high` or `critical` and a scope of `logic-fix`, `coverage-extension`, or
+`fp-tuning`. It covers rules in all formats, Sigma included, and writes the
+updates as OCSF NDJSON files, for example to review them before the next
+deployment:
+
+```tql
+cron "0 0 * * * *" {
+  truepattern::feed credential=secret("TRUEPATTERN_CREDENTIAL"), added_after=now() - 2h
+  truepattern::latest
+  truepattern::ocsf::normalize
+  // Only updates carry the change tags, so new rules don't pass.
+  where metadata.tags?.map(tag =>
+    tag.name == "rule_change_impact" and tag.value in ["high", "critical"]
+  ).any()
+  where metadata.tags?.map(tag =>
+    tag.name == "rule_change_scope"
+    and tag.value in ["logic-fix", "coverage-extension", "fp-tuning"]
+  ).any()
+  to_file "/var/lib/tenzir/truepattern/rule-changes/{uuid}.ndjson" {
+    write_ndjson
+  }
+}
+```
+
+Adapt the two value lists to the changes that you want to see. New rules
+never pass this filter; `examples/route-new-rules.tql` routes them.
 
 ## Test the package
 
