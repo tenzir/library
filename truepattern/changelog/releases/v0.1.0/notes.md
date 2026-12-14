@@ -25,7 +25,7 @@ The tags decide who hears about an update, not which rules run: keep feeding eve
 - The values come from the structured change metadata that TruePattern publishes since December 2, 2026. Earlier updates and new rules get no tags.
 - `osint.desc` and enriched findings stay the same.
 - The change metadata that the tags cover no longer appears under `unmapped`.
-- The example `route-new-rules.tql` now also selects the updates with a `high` or `critical` impact and a `logic-fix`, `coverage-extension`, or `fp-tuning` scope for notification, and writes them to their own NDJSON files.
-- `route-new-rules.tql`, which exists since the first release, now polls with `every 1h` in place of a fixed `cron` time and no longer delivers a rule version twice.
+- The new example `notify-about-rule-changes.tql` posts the updates with a `high` or `critical` impact to a webhook, such as a chat channel.
+- The example `route-new-rules.tql`, which exists since the first release, now polls with `every 1h` in place of a fixed `cron` time and no longer delivers a rule version twice.
 
 *By @zedoraps in #302.*

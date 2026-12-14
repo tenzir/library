@@ -1,0 +1,33 @@
+---
+name: Notify about significant TruePattern rule changes
+description: |
+  Polls the TruePattern feed for new rule versions and posts the rule updates
+  with a high or critical impact to a webhook, such as a chat channel.
+---
+
+// Each poll looks back two hours, so a failed poll loses nothing.
+every 1h {
+  truepattern::feed credential=secret("TRUEPATTERN_CREDENTIAL"), added_after=now() - 2h
+  truepattern::latest
+}
+// The windows overlap, so drop the versions that an earlier poll delivered.
+deduplicate id, modified, create_timeout=1d
+truepattern::ocsf::normalize
+fork {
+  where metadata.tags?.map(tag =>
+    tag.name == "rule_change_impact" and tag.value in ["high", "critical"]
+  ).any()
+  // The rule name, the scope, impact, and summary of the change, and the
+  // upstream rule. Slack, Mattermost, and Google Chat webhooks accept `text`.
+  select text=f"{osint[0].related_analytics[0].name}\n{osint[0].desc.split("\n\n")[0]}\n{osint[0].src_url}"
+  each {
+    from $this
+    to_http secret("TRUEPATTERN_WEBHOOK_URL"), buffer_all=true {
+      write_json
+    }
+  }
+}
+// Continue with all new rule versions, for example to archive them.
+to_file "/var/lib/tenzir/truepattern/rules/{uuid}.ndjson" {
+  write_ndjson
+}

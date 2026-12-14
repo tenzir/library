@@ -306,54 +306,27 @@ after their last update. `truepattern::enrich` looks up the ID and adds:
 Sigma rules without an ID get no catalog entry, so their findings stay
 unenriched.
 
-## Route new rule versions
+## Route rules in other formats
 
-`examples/route-new-rules.tql` polls for new rule versions every hour and
-routes them in two ways.
-
-First, it selects the updates that your detection engineers should hear
-about: those that change what a rule detects, with an impact of `high` or
-`critical` and a scope of `logic-fix`, `coverage-extension`, or `fp-tuning`.
-It writes them as OCSF NDJSON files, for rules in all formats, Sigma included.
-Replace the file sink with a notification, such as a chat message or a ticket,
-and adapt the two value lists to the changes that your team wants to hear
-about. New rules are never selected. This branch only notifies: it does not
-decide which rules run or which rules the second branch archives.
-
-Second, it archives the rules that Tenzir does not execute, such as Splunk,
-KQL, YARA, and Sublime Security rules, as OCSF NDJSON files by format. The
-files retain the rule text, metadata, and license references; they do not
-install rules in Splunk, Sentinel, or other engines. Replace each file sink
-with your deployment integration as needed, after evaluating the applicable
-terms. Every output branch, including the fallback for other formats, routes
-rules regardless of whether license metadata is present:
+Tenzir does not execute Splunk, KQL, YARA, Sublime Security, and the other
+formats. `examples/route-new-rules.tql` polls for new rule versions every hour
+and archives them as OCSF NDJSON files by format. The files retain the rule
+text, metadata, and license references; they do not install rules in Splunk,
+Sentinel, or other engines. Replace each file sink with your deployment
+integration as needed, after evaluating the applicable terms. Every output
+branch, including the fallback for other formats, routes rules regardless of
+whether license metadata is present:
 
 ```tql
 every 1h {
   truepattern::feed credential=secret("TRUEPATTERN_CREDENTIAL"), added_after=now() - 2h
   truepattern::latest
+  where pattern_type != "sigma"
 }
 // The windows overlap, so drop the versions that an earlier poll delivered.
 deduplicate id, modified, create_timeout=1d
 truepattern::ocsf::normalize
-// Select the updates to notify your detection engineers about. Only updates
-// carry the change tags, so new rules are never selected.
-fork {
-  where metadata.tags?.map(tag =>
-    tag.name == "rule_change_impact" and tag.value in ["high", "critical"]
-  ).any()
-  where metadata.tags?.map(tag =>
-    tag.name == "rule_change_scope"
-    and tag.value in ["logic-fix", "coverage-extension", "fp-tuning"]
-  ).any()
-  to_file "/var/lib/tenzir/truepattern/rule-changes/{uuid}.ndjson" {
-    write_ndjson
-  }
-}
 match osint[0].detection_pattern_type {
-  "sigma" => {
-    discard
-  }
   "splunk" => {
     to_file "/var/lib/tenzir/truepattern/rules/splunk/{uuid}.ndjson" {
       write_ndjson
@@ -384,6 +357,52 @@ windows overlap, so `deduplicate` drops the rule versions that an earlier poll
 already delivered. It keeps that state in memory: after a restart, the first
 poll can deliver the versions of the last two hours again, so key downstream
 consumers on the STIX `id` and `modified` time.
+
+## Notify about rule changes
+
+`examples/notify-about-rule-changes.tql` tells your detection engineers when a
+rule changes in a way that matters. It polls like the routing example, selects
+the rule updates with a `high` or `critical` impact, in all formats, and posts
+each one to a webhook with the rule name, TruePattern's description of the
+change, and the upstream rule:
+
+```tql
+every 1h {
+  truepattern::feed credential=secret("TRUEPATTERN_CREDENTIAL"), added_after=now() - 2h
+  truepattern::latest
+}
+// The windows overlap, so drop the versions that an earlier poll delivered.
+deduplicate id, modified, create_timeout=1d
+truepattern::ocsf::normalize
+fork {
+  where metadata.tags?.map(tag =>
+    tag.name == "rule_change_impact" and tag.value in ["high", "critical"]
+  ).any()
+  // The rule name, the scope, impact, and summary of the change, and the
+  // upstream rule. Slack, Mattermost, and Google Chat webhooks accept `text`.
+  select text=f"{osint[0].related_analytics[0].name}\n{osint[0].desc.split("\n\n")[0]}\n{osint[0].src_url}"
+  each {
+    from $this
+    to_http secret("TRUEPATTERN_WEBHOOK_URL"), buffer_all=true {
+      write_json
+    }
+  }
+}
+// Continue with all new rule versions, for example to archive them.
+to_file "/var/lib/tenzir/truepattern/rules/{uuid}.ndjson" {
+  write_ndjson
+}
+```
+
+Store the webhook URL in the managed secret `TRUEPATTERN_WEBHOOK_URL`. Slack,
+Mattermost, and Google Chat webhooks accept the `text` payload as is; for
+another system, adapt the `select` to the payload that it expects. To narrow
+the notifications further, add a second filter on the `rule_change_scope` tag,
+for example on `logic-fix`, `coverage-extension`, and `fp-tuning`.
+
+The notification branch only decides who hears about an update. All new rule
+versions continue past the `fork`, here into an archive, and the Sigma rule
+files take every update through the scheduled walk.
 
 ## Test the package
 
