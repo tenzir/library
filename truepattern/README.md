@@ -378,8 +378,8 @@ truepattern::ocsf::normalize
 where metadata.tags?.map(tag =>
   tag.name == "rule_change_impact" and tag.value in ["high", "critical"]
 ).any()
-// The rule name, the scope, impact, and summary of the change, and the
-// upstream rule. Slack, Mattermost, and Google Chat webhooks accept `text`.
+// Post each update with our `slack` package, or to any other webhook as shown
+// here.
 select text=f"{osint[0].related_analytics[0].name}\n{osint[0].desc.split("\n\n")[0]}\n{osint[0].src_url}"
 each {
   from $this
