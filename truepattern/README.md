@@ -115,6 +115,17 @@ operator adds that classification as two entries to `metadata.tags`:
 }
 ```
 
+Filter on a tag to keep the updates that you want to see, for example those
+with a high or critical impact. Events without the tag, such as new rules,
+don't pass:
+
+```tql
+truepattern::ocsf::normalize
+where metadata.tags?.map(tag =>
+  tag.name == "rule_change_impact" and tag.value in ["high", "critical"]
+).any()
+```
+
 Updates published since December 2, 2026 state both values in structured
 change metadata. For earlier updates, the operator reads them from the
 `Scope: … | Impact: …` line that starts the description, and passes the

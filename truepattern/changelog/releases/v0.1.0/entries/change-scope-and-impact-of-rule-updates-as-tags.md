@@ -15,6 +15,15 @@ created: 2026-12-14T15:54:30.056818Z
 {name: "rule_change_impact", value: "high"}
 ```
 
+Filter on a tag to keep the updates that you want to see, for example those with a high or critical impact:
+
+```tql
+truepattern::ocsf::normalize
+where metadata.tags?.map(tag =>
+  tag.name == "rule_change_impact" and tag.value in ["high", "critical"]
+).any()
+```
+
 - The values come from the structured change metadata that TruePattern publishes since December 2, 2026, and from the `Scope: … | Impact: …` description prefix for earlier updates.
 - New rules get no tags.
 - `osint.desc` and enriched findings stay the same.
