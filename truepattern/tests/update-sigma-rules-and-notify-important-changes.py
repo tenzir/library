@@ -46,6 +46,7 @@ scopes = [
 ]
 impacts = ["negligible", "low", "medium", "high", "critical"]
 notified_impacts = {"high", "critical"}
+notified_scopes = {"logic-fix", "coverage-extension", "fp-tuning"}
 now = datetime.now(timezone.utc)
 
 
@@ -102,11 +103,11 @@ def prefix(scope, impact):
     return f"Scope: {scope} | Impact: {impact}\nChange: Synthetic change.\n\nDetects synthetic activity."
 
 
-# Every combination of scope and impact: only the impact decides.
+# Every combination of scope and impact: both decide.
 for scope in scopes:
     for impact in impacts:
         add(
-            f"{scope}-{impact}", impact in notified_impacts,
+            f"{scope}-{impact}", impact in notified_impacts and scope in notified_scopes,
             description=prefix(scope, impact), **extension(scope, impact),
         )
 # The notification covers every rule format, Sigma included.
@@ -179,7 +180,10 @@ with TemporaryDirectory() as directory:
 server.shutdown()
 
 for impact in impacts:
-    print(f"{impact}: {'notified' if impact in notified_impacts else 'silent'}, in every scope")
+    if impact in notified_impacts:
+        print(f"{impact}: notified for {', '.join(sorted(notified_scopes))}, silent for other scopes")
+    else:
+        print(f"{impact}: silent, in every scope")
 print("sigma and other formats: notified")
 print("top-level properties: notified")
 print("description prefix alone: silent")

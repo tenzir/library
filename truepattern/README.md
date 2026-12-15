@@ -116,14 +116,16 @@ operator adds that classification as two entries to `metadata.tags`:
 ```
 
 Use the tags to notify your detection engineers about the rule updates that
-matter to them, for example those with a high or critical impact. Events
-without the tag, such as new rules, aren't selected:
+matter to them, for example the logic fixes, coverage extensions, and
+false-positive tunings with a high or critical impact. Events without the
+tags, such as new rules, aren't selected:
 
 ```tql
 truepattern::ocsf::normalize
-where metadata.tags?.map(tag =>
-  tag.name == "rule_change_impact" and tag.value in ["high", "critical"]
-).any()
+scope = metadata.tags.where(tag => tag.name == "rule_change_scope").first().value?
+impact = metadata.tags.where(tag => tag.name == "rule_change_impact").first().value?
+where impact in ["high", "critical"]
+where scope in ["logic-fix", "coverage-extension", "fp-tuning"]
 // Send the selected updates to a chat channel or a ticket queue.
 ```
 
@@ -378,7 +380,8 @@ The walk that keeps your Sigma rules current already fetches every rule, so it
 can also tell your detection engineers when a rule changes in a way that
 matters. `examples/update-sigma-rules-and-notify-important-changes.tql` is
 `examples/update-sigma-rules.tql` with that notification added: it posts the
-rule updates with a `high` or `critical` impact, in all formats, to a webhook,
+logic fixes, coverage extensions, and false-positive tunings with a `high` or
+`critical` impact, in all formats, to a webhook,
 with the rule name, TruePattern's description of the change, and the upstream
 rule. Use it in place of `update-sigma-rules.tql`:
 
@@ -400,9 +403,10 @@ cron "0 0 6 * * *" {
   truepattern::latest
 }
 truepattern::ocsf::normalize
-where metadata.tags?.map(tag =>
-  tag.name == "rule_change_impact" and tag.value in ["high", "critical"]
-).any()
+scope = metadata.tags.where(tag => tag.name == "rule_change_scope").first().value?
+impact = metadata.tags.where(tag => tag.name == "rule_change_impact").first().value?
+where impact in ["high", "critical"]
+where scope in ["logic-fix", "coverage-extension", "fp-tuning"]
 // The rule files need the complete feed, so every walk fetches all rules
 // again. Select the recent changes and drop those that an earlier walk
 // delivered.
