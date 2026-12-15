@@ -92,6 +92,58 @@ and the rule name in `osint.related_analytics`. For Sigma rules, the analytic
 also carries the Sigma rule ID. The required `osint.value` stays null, because
 a detection rule has no single observable value.
 
+For an update of an existing rule, TruePattern classifies the change, and the
+operator adds that classification as two entries to `metadata.tags`:
+
+- `rule_change_scope` names the kind of change: `lifecycle`, `logic-fix`,
+  `coverage-extension`, `fp-tuning`, `indicator-refresh`,
+  `data-source-change`, `alert-output`, `performance`, `classification`,
+  `documentation`, `housekeeping`, or `unclear`.
+- `rule_change_impact` rates the effect of the change: `negligible`, `low`,
+  `medium`, `high`, or `critical`.
+
+```tql
+{
+  metadata: {
+    tags: [
+      {name: "rule_change_scope", value: "coverage-extension"},
+      {name: "rule_change_impact", value: "high"},
+    ],
+    // …
+  },
+  // …
+}
+```
+
+Use the tags to notify your detection engineers about the rule updates that
+matter to them, for example the logic fixes, coverage extensions, and
+false-positive tunings with a high or critical impact. Events without the
+tags, such as new rules, aren't selected:
+
+```tql
+truepattern::ocsf::normalize
+scope = metadata.tags.where(tag => tag.name == "rule_change_scope").first().value?
+impact = metadata.tags.where(tag => tag.name == "rule_change_impact").first().value?
+where impact in ["high", "critical"]
+where scope in ["logic-fix", "coverage-extension", "fp-tuning"]
+// Send the selected updates to a chat channel or a ticket queue.
+```
+
+The tags decide who hears about an update, not which rules run. Keep feeding
+every rule version to the rule files and the catalog, so that your detections
+stay current.
+
+TruePattern publishes this structured change metadata since December 2, 2026.
+Earlier updates only describe their change in the description text and get no
+tags, and neither does a new rule. The description of the change stays in
+`osint.desc`, in front of the rule description, and its summary sentence is
+also available on its own as `unmapped.x_truepattern_change_summary`.
+
+A finding carries the latest change of its rule as well. `truepattern::enrich`
+adds the tags `last_rule_change_scope` and `last_rule_change_impact`, and the
+`osint.desc` of the finding shows the change text. See
+[Enrich findings](#enrich-findings).
+
 ## Run the Sigma rules
 
 `examples/update-sigma-rules.tql` walks the feed daily and keeps the rule
@@ -250,6 +302,9 @@ after their last update. `truepattern::enrich` looks up the ID and adds:
 - The rule's OCSF `osint` object to `osint`, with the TruePattern ID in
   `external_uid`, the change analysis in `desc`, the upstream rule in
   `src_url`, and the ATT&CK techniques in `attacks`.
+- The scope and the impact of the rule's latest change to `metadata.tags`, as
+  `last_rule_change_scope` and `last_rule_change_impact`. Rules without
+  structured change metadata get no such tags.
 - The rule license to `unmapped.truepattern.license`, with the license `name`
   and `url`.
 - The full supplied rule text and external references to
@@ -259,6 +314,17 @@ after their last update. `truepattern::enrich` looks up the ID and adds:
 
 Sigma rules without an ID get no catalog entry, so their findings stay
 unenriched.
+
+The two tags describe the rule's latest change, which can be months old. The
+time of that change is the `modified_time` of the `osint` object. To treat
+findings from recently changed rules differently, for example to send them to
+your detection engineers first, check both:
+
+```tql
+impact = metadata.tags?.where(tag => tag.name == "last_rule_change_impact").first().value?
+where impact in ["high", "critical"]
+where osint[0].modified_time > now() - 7d
+```
 
 ## Route rules in other formats
 
@@ -307,6 +373,69 @@ changes promptly. Each poll looks back two hours, which covers a failed poll
 but makes consecutive windows overlap. A poll can therefore deliver a rule
 version that an earlier poll already delivered, so key downstream consumers on
 the STIX `id` and `modified` time.
+
+## Notify about rule changes
+
+The walk that keeps your Sigma rules current already fetches every rule, so it
+can also tell your detection engineers when a rule changes in a way that
+matters. `examples/update-sigma-rules-and-notify-important-changes.tql` is
+`examples/update-sigma-rules.tql` with that notification added: it posts the
+logic fixes, coverage extensions, and false-positive tunings with a `high` or
+`critical` impact, in all formats, to a webhook,
+with the rule name, TruePattern's description of the change, and the upstream
+rule. Use it in place of `update-sigma-rules.tql`:
+
+```tql
+cron "0 0 6 * * *" {
+  truepattern::feed credential=secret("TRUEPATTERN_CREDENTIAL")
+  fork {
+    // Only Security-service rules with no additional logsource constraints.
+    fork {
+      truepattern::sigma::update_rules path="/var/lib/tenzir/truepattern/sigma-windows-security.yaml",
+        logsource={product: "windows", service: "security"}
+      discard
+    }
+    // The complete rule file, whose rules also feed the catalog.
+    truepattern::sigma::update_rules path="/var/lib/tenzir/truepattern/sigma.yaml"
+    truepattern::ocsf::normalize
+    truepattern::update_context
+  }
+  truepattern::latest
+}
+truepattern::ocsf::normalize
+scope = metadata.tags.where(tag => tag.name == "rule_change_scope").first().value?
+impact = metadata.tags.where(tag => tag.name == "rule_change_impact").first().value?
+where impact in ["high", "critical"]
+where scope in ["logic-fix", "coverage-extension", "fp-tuning"]
+// The rule files need the complete feed, so every walk fetches all rules
+// again. Select the recent changes and drop those that an earlier walk
+// delivered.
+where osint[0].modified_time > now() - 30d
+deduplicate {id: osint[0].external_uid, modified: osint[0].modified_time}, create_timeout=31d
+// Post each update with our `slack` package, or to any other webhook as shown
+// here.
+select text=f"{osint[0].related_analytics[0].name}\n{osint[0].desc.split("\n\n")[0]}\n{osint[0].src_url}"
+each {
+  from $this
+  to_http secret("WEBHOOK_URL"), buffer_all=true {
+    write_json
+  }
+}
+```
+
+Store the URL of your webhook in the managed secret `WEBHOOK_URL`. Slack,
+Mattermost, and Google Chat webhooks accept the `text` payload as is; for
+another system, adapt the `select` to the payload that it expects. To narrow
+the notifications further, add a second filter on the `rule_change_scope` tag,
+for example on `logic-fix`, `coverage-extension`, and `fp-tuning`.
+
+The notification only decides who hears about an update: the `fork` still
+feeds every rule version to the rule files and the catalog. The pipeline first
+selects the important changes of the last 30 days, so `deduplicate` only
+remembers those few rule versions to drop the ones that an earlier walk
+delivered. The window is wide because TruePattern can import a rule version
+days after its upstream change. After a restart, that memory is empty, and the
+first walk can announce the changes of the last 30 days once more.
 
 ## Test the package
 

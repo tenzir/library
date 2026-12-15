@@ -12,7 +12,18 @@ description: |
   The complete supplied rule text and external references, including notices,
   are preserved. This mapping does not filter rules based on license metadata
   or determine permission to use them.
+
+  For an update of an existing rule, the operator adds TruePattern's
+  classification of the change to `metadata.tags`: the tag `rule_change_scope`
+  names the kind of change, such as `logic-fix` or `fp-tuning`, and the tag
+  `rule_change_impact` rates its effect from `negligible` to `critical`. The
+  values come from the indicator's structured change metadata, which
+  TruePattern publishes since December 2, 2026. Earlier updates and new rules
+  have no such metadata and get no tags. The change text stays in `osint.desc`.
 ---
+
+let $change_extension = "extension-definition--422c6358-6f21-47af-b18a-0eaf14d7f839"
+let $toplevel_extension = "extension-definition--7befab2b-2eb1-48d2-ae7c-bd77457ee4e5"
 
 stix::ocsf::normalize
 metadata.product = {
@@ -31,4 +42,30 @@ osint = osint.map(rule => {
   src_url: unmapped.external_references?.where(ref => ref.source_name == "rule-source").first().url?,
   vendor_name: "TruePattern",
 })
-drop unmapped.name
+// An update states the scope and the impact of its change in a property
+// extension and in top-level properties. Prefer the extension. The values pass
+// through as supplied and join any tags that the event already has.
+metadata.tags = [
+  ...metadata.tags?,
+  ...[
+    {
+      name: "rule_change_scope",
+      value: unmapped.extensions?[$change_extension]?.scope? else unmapped.x_truepattern_change_scope?,
+    },
+    {
+      name: "rule_change_impact",
+      value: unmapped.extensions?[$change_extension]?.impact? else unmapped.x_truepattern_change_impact?,
+    },
+  ].where(tag => tag.value != null),
+]
+// Drop the properties that the tags now hold. The summary of the change has no
+// OCSF field, so `x_truepattern_change_summary` stays, as do the extensions of
+// other publishers.
+drop unmapped.name,
+  unmapped.x_truepattern_change_scope?,
+  unmapped.x_truepattern_change_impact?,
+  unmapped.extensions[$change_extension]?,
+  unmapped.extensions[$toplevel_extension]?
+if unmapped.extensions? == {} {
+  drop unmapped.extensions
+}

@@ -1,0 +1,47 @@
+---
+name: Update TruePattern Sigma rules and notify about important changes
+description: |
+  Walks the TruePattern feed daily, replaces the Sigma rule files that the
+  detection pipelines read, updates the rule catalog that enriches their
+  findings, and posts the logic fixes, coverage extensions, and false-positive
+  tunings with a high or critical impact to a webhook, such as a chat channel.
+---
+
+// Runs at 06:00 in the deployment's local time zone. A walk of all rule versions
+// takes a handful of requests, so you can also run it more often for faster
+// Sigma rule updates and notifications.
+cron "0 0 6 * * *" {
+  truepattern::feed credential=secret("TRUEPATTERN_CREDENTIAL")
+  fork {
+    // Only Security-service rules with no additional logsource constraints.
+    fork {
+      truepattern::sigma::update_rules path="/var/lib/tenzir/truepattern/sigma-windows-security.yaml",
+        logsource={product: "windows", service: "security"}
+      discard
+    }
+    // The complete rule file, whose rules also feed the catalog.
+    truepattern::sigma::update_rules path="/var/lib/tenzir/truepattern/sigma.yaml"
+    truepattern::ocsf::normalize
+    truepattern::update_context
+  }
+  truepattern::latest
+}
+truepattern::ocsf::normalize
+scope = metadata.tags.where(tag => tag.name == "rule_change_scope").first().value?
+impact = metadata.tags.where(tag => tag.name == "rule_change_impact").first().value?
+where impact in ["high", "critical"]
+where scope in ["logic-fix", "coverage-extension", "fp-tuning"]
+// The rule files need the complete feed, so every walk fetches all rules
+// again. Select the recent changes and drop those that an earlier walk
+// delivered.
+where osint[0].modified_time > now() - 30d
+deduplicate {id: osint[0].external_uid, modified: osint[0].modified_time}, create_timeout=31d
+// Post each update with our `slack` package, or to any other webhook as shown
+// here.
+select text=f"{osint[0].related_analytics[0].name}\n{osint[0].desc.split("\n\n")[0]}\n{osint[0].src_url}"
+each {
+  from $this
+  to_http secret("WEBHOOK_URL"), buffer_all=true {
+    write_json
+  }
+}
