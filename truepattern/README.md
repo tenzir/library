@@ -135,9 +135,12 @@ TruePattern publishes this structured change metadata since December 2, 2026.
 Earlier updates only describe their change in the description text and get no
 tags, and neither does a new rule. The description of the change stays in
 `osint.desc`, in front of the rule description, and its summary sentence is
-also available on its own as `unmapped.x_truepattern_change_summary`. Findings don't change:
-`truepattern::enrich` adds no tags, and the `osint.desc` of a finding still
-shows the change text.
+also available on its own as `unmapped.x_truepattern_change_summary`.
+
+A finding carries the latest change of its rule as well. `truepattern::enrich`
+adds the tags `last_rule_change_scope` and `last_rule_change_impact`, and the
+`osint.desc` of the finding shows the change text. See
+[Enrich findings](#enrich-findings).
 
 ## Run the Sigma rules
 
@@ -297,6 +300,9 @@ after their last update. `truepattern::enrich` looks up the ID and adds:
 - The rule's OCSF `osint` object to `osint`, with the TruePattern ID in
   `external_uid`, the change analysis in `desc`, the upstream rule in
   `src_url`, and the ATT&CK techniques in `attacks`.
+- The scope and the impact of the rule's latest change to `metadata.tags`, as
+  `last_rule_change_scope` and `last_rule_change_impact`. Rules without
+  structured change metadata get no such tags.
 - The rule license to `unmapped.truepattern.license`, with the license `name`
   and `url`.
 - The full supplied rule text and external references to
@@ -306,6 +312,17 @@ after their last update. `truepattern::enrich` looks up the ID and adds:
 
 Sigma rules without an ID get no catalog entry, so their findings stay
 unenriched.
+
+The two tags describe the rule's latest change, which can be months old. The
+time of that change is the `modified_time` of the `osint` object. To treat
+findings from recently changed rules differently, for example to send them to
+your detection engineers first, check both:
+
+```tql
+impact = metadata.tags?.where(tag => tag.name == "last_rule_change_impact").first().value?
+where impact in ["high", "critical"]
+where osint[0].modified_time > now() - 7d
+```
 
 ## Route rules in other formats
 
