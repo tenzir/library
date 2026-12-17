@@ -1,0 +1,158 @@
+---
+description: |
+  Parses one Linux Audit record in the native `audit.log` format.
+
+  The first field holds the record line and the second receives the parsed
+  record:
+
+  ```tql
+  auditd::parse line, record
+  ```
+
+  The parser reads the optional `node=` prefix, the record type, and the
+  `msg=audit(<seconds>.<milliseconds>:<serial>)` stamp into `node`, `type`,
+  `time`, and `serial`. The remaining `key=value` pairs land in `fields` as
+  strings, exactly as the record states them. Userspace records nest a second
+  list of pairs in `msg='…'`, which becomes the record `fields.msg`.
+
+  The kernel writes untrusted strings, such as `comm`, `exe`, `name`, `cwd`,
+  `proctitle`, or the `execve` arguments, either in double quotes or, when they
+  contain spaces or control characters, hex-encoded without quotes. The parser
+  decodes these hex values, and only for the fields that the Linux Audit
+  userspace interprets as encoded strings. A decoded value that is not valid
+  UTF-8 keeps its hex form. `fields.proctitle` becomes the list of process
+  arguments, which the kernel separates by NUL bytes.
+
+  A `SOCKADDR` record additionally gets the decoded `saddr_fam`, `laddr`,
+  `lport`, and `path` of the socket address.
+
+  The `ENRICHED` log format appends the values that `auditd` resolved, such as
+  user and system call names, after a `0x1D` separator. The parser keeps them
+  separately in `enriched`.
+
+  The operator writes `null` and warns when a line is not a Linux Audit
+  record, such as a status message of a forwarder or a record with a broken
+  stamp. Empty lines yield `null` without a warning.
+args:
+  positional:
+    - name: line
+      type: field
+      description: The field holding the `audit.log` line.
+    - name: record
+      type: field
+      description: The field that receives the parsed record.
+---
+
+let $envelope = r"^(?:(?:node=(?<node>\S+) )?type=(?<type>\S+) msg=audit\((?<seconds>\d+)\.(?<fraction>\d+):(?<serial>\d+)\):\s*(?<body>.*)|.*)$"
+// Fields that the Linux Audit userspace interprets as encoded strings
+// (auparse `typetab.h`). The kernel quotes them, or writes them hex-encoded
+// when they contain characters that need escaping. Mark the unquoted hex
+// values before the key-value parser removes the quotes.
+let $encoded = r"(^|[\s'])(path|comm|exe|file|name|watch|cwd|cmd|acct|dir|key|vm|old-chardev|new-chardev|old-disk|new-disk|old-fs|new-fs|old-net|new-net|device|cgroup|apparmor|operation|denied_mask|info|profile|requested_mask|old-rng|new-rng|ocomm|proctitle|grp|new_group|invalid_context|sw|root_dir|data)=((?:[0-9A-F]{2})+)\b"
+// In EXECVE records, the arguments and their fragments are encoded strings.
+let $arguments = r"(^|\s)(a[0-9]+(?:\[[0-9]+\])?)=((?:[0-9A-F]{2})+)\b"
+// Hex-encoded byte sequences that form valid UTF-8.
+let $utf8 = r"^(?:[0-7][0-9A-F]|(?:C[2-9A-F]|D[0-9A-F])[89AB][0-9A-F]|E0[AB][0-9A-F][89AB][0-9A-F]|E[1-9A-CEF](?:[89AB][0-9A-F]){2}|ED[89][0-9A-F][89AB][0-9A-F]|F0[9AB][0-9A-F](?:[89AB][0-9A-F]){2}|F[1-3](?:[89AB][0-9A-F]){3}|F48[0-9A-F](?:[89AB][0-9A-F]){2})*$"
+let $families = {
+  "0": "unspec",
+  "1": "local",
+  "2": "inet",
+  "10": "inet6",
+  "16": "netlink",
+  "17": "packet",
+}
+
+// The parser uses expressions only. Statements such as `if` would split the
+// stream and give up the order of the records, which `auditd::assemble`
+// relies on.
+// Forwarders can add leading whitespace.
+$record = $line.trim_start().split("\x1d")[0].parse_grok($envelope)
+// A line that is not a record warns, through the strict envelope pattern,
+// instead of becoming an empty event without notice.
+$record._unparsed = $line.parse_grok(r"^(?:node=\S+ )?type=\S+ msg=audit\(\d+\.\d+:\d+\):.*$") if $record.type == null and $line.trim() != "" else null
+$record._enriched = $line.split("\x1d")[1]?
+// An SELinux AVC record starts with the decision and the permissions.
+$record._avc = $record.body.parse_grok(r"^avc:\s+(?<seresult>\S+)\s+\{\s*(?<seperms>.*?)\s*\}\s+for\s+(?<rest>.*)$") if $record.body.starts_with("avc:") else null
+// Records of kernel subsystems such as NetLabel lead with the subsystem name.
+$record.body = ($record._avc.rest? else $record.body).replace_regex(r"^[a-z]+:\s+", "").replace_regex($encoded, "\\1\\2=\x01\\3")
+$record.body = $record.body.replace_regex($arguments, "\\1\\2=\x01\\3") if $record.type == "EXECVE" else $record.body
+// Only records with marked values need the decoding pass over their fields.
+$record.fields = $record.body.parse_kv(field_split=r"\s+")
+$record.fields = collect_record(entries($record.fields).map(e => [
+  e.key,
+  (e.value if not e.value.starts_with("\x01")
+    else (string(e.value.slice(begin=1).decode_hex()) if e.value.slice(begin=1).match_regex($utf8)
+    else e.value.slice(begin=1))),
+])) if $record.body.match_regex("\x01") else $record.fields
+// Userspace records nest their own key-value pairs, or JSON for trusted
+// applications, in a quoted `msg` field.
+$record._msg = $record.fields.msg?
+$record._json = $record._msg.parse_json() if $record._msg.starts_with("{") else null
+// Userspace object managers, such as systemd and D-Bus, report their SELinux
+// decisions in `msg` the way the kernel does. Their other notices, such as a
+// policy reload, name no decision.
+$record._uavc = $record._msg.parse_grok(r"^avc:\s+(?<seresult>\S+)\s+\{\s*(?<seperms>.*?)\s*\}\s+for\s+(?<rest>.*)$") if $record._msg.match_regex(r"^avc:\s+\S+\s+\{[^}]*\}\s+for\s") else null
+$record._kv = ($record._uavc.rest? else $record._msg).parse_kv(field_split=r"\s+") if $record._msg != null and not $record._msg.starts_with("{") else null
+$record._kv = collect_record(entries($record._kv).map(e => [
+  e.key,
+  (e.value if not e.value?.starts_with("\x01")
+    else (string(e.value.slice(begin=1).decode_hex()) if e.value.slice(begin=1).match_regex($utf8)
+    else e.value.slice(begin=1))),
+])) if $record._msg.match_regex("\x01") else $record._kv
+// A socket address starts with its address family in host byte order. No
+// family exceeds one byte, which tells little-endian from big-endian hosts.
+// Ports and IP addresses follow in network byte order.
+$record._h = $record.fields.saddr? if $record.type == "SOCKADDR" and $record.fields.saddr?.match_regex(r"^(?:[0-9A-F]{2}){2,}$") else null
+$record._family = int($record._h.slice(begin=2, end=4) + $record._h.slice(begin=0, end=2), base=16)
+$record._family = int($record._h.slice(begin=0, end=4), base=16) if $record._family > 255 else $record._family
+// String slices instead of patterns keep the decoding cheap for the many
+// records without a socket address.
+$record._port = $record._h.slice(begin=4, end=8) if $record._family in [2, 10] else null
+$record._v4 = $record._h.slice(begin=8, end=16) if $record._family == 2 else null
+$record._v6 = $record._h.slice(begin=16, end=48) if $record._family == 10 else null
+// A path that starts with a NUL byte names an abstract socket, which the
+// Linux Audit userspace prints with a leading `@`. The path ends at the first
+// NUL byte.
+$record._unix = $record._h.slice(begin=4) if $record._family == 1 else null
+$record._unix_path = $record._unix.replace_regex(r"^(?:00)?((?:[0-9A-F][1-9A-F]|[1-9A-F]0)*).*$", "\\1")
+// The ENRICHED format prints the resolved socket address as a nested list of
+// pairs in braces.
+$record._sa = $record._enriched.replace_regex(r"^.*SADDR=\{\s*(.*?)\s*\}.*$", "\\1") if $record._enriched.match_regex(r"SADDR=\{") else null
+$record._en = $record._enriched.replace_regex(r"\s*SADDR=\{[^}]*\}", "").trim()
+$record = {
+  node: $record.node,
+  type: $record.type,
+  // Audit stamps carry milliseconds. Integer arithmetic keeps them exact.
+  time: from_epoch($record.seconds.int() * 1s) + $record.fraction.int() * 1ms,
+  serial: $record.serial.int(),
+  fields: drop_null_fields({
+    seresult: $record._avc.seresult?,
+    seperms: $record._avc.seperms?.split_regex(r"\s+"),
+    ...$record.fields,
+    msg: $record._json if $record._json != null else ({
+      seresult: $record._uavc.seresult,
+      seperms: $record._uavc.seperms.split_regex(r"\s+"),
+      ...$record._kv,
+    } if $record._uavc != null else $record._kv),
+    // The kernel separates the arguments in the process title by NUL bytes.
+    proctitle: $record.fields.proctitle?.split("\x00"),
+    saddr_fam: $families[$record._family.string()]? else $record._family.string(),
+    laddr: (
+      (int($record._v4.slice(begin=0, end=2), base=16).string() + "." + int($record._v4.slice(begin=2, end=4), base=16).string()
+        + "." + int($record._v4.slice(begin=4, end=6), base=16).string() + "." + int($record._v4.slice(begin=6, end=8), base=16).string())
+        if $record._v4.length_bytes() == 8
+      else (ip($record._v6.replace_regex(r"(.{4})", "\\1:").trim_end(":")).string() if $record._v6.length_bytes() == 32
+      else null)
+    ),
+    lport: int($record._port, base=16).string() if $record._port.length_bytes() == 4 and ($record._v4.length_bytes() == 8 or $record._v6.length_bytes() == 32) else null,
+    path: (
+      ("@" if $record._unix.starts_with("00") else "") + string($record._unix_path.decode_hex())
+        if $record._unix_path.match_regex($utf8) and $record._unix_path != ""
+      else $record.fields.path?
+    ),
+  }),
+  enriched: drop_null_fields({
+    ...$record._en.parse_kv(field_split=r"\s+"),
+    SADDR: $record._sa.parse_kv(field_split=r"\s+"),
+  }) if $record._enriched != null else null,
+} if $record.type != null else null

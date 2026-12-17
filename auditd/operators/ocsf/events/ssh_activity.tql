@@ -1,0 +1,41 @@
+---
+description: |
+  Linux Audit `CRYPTO_SESSION` → OCSF SSH Activity (4007).
+args:
+  positional:
+    - name: audit
+      type: field
+      description: The prepared Linux Audit event to read.
+    - name: ocsf
+      type: field
+      description: The OCSF event to build.
+---
+
+@name = "ocsf.ssh_activity"
+$ocsf.category_uid = 4
+$ocsf.class_uid = 4007
+// sshd reports the start of the session keys when a connection opens and
+// their destruction when it closes.
+$ocsf.activity_id = {start: 1, destroy: 2}[$audit.record.op?]? else 99
+if $ocsf.activity_id == 99 {
+  $ocsf.activity_name = $audit.record.op?
+}
+drop $audit.record.op?
+
+// The actor is the sshd process that serves the connection. Its PID is also
+// the PID of the logon process of the login over this connection.
+auditd::ocsf::actor $audit.record, $audit.record_enriched, $ocsf.actor
+// The client connects from `addr` and `rport` to `laddr` and `lport`.
+if $audit.record.addr? != null {
+  $ocsf.src_endpoint = {
+    ip: ip(move $audit.record.addr),
+    port: $audit.record.rport?.int(),
+  }
+}
+if $audit.record.laddr? != null {
+  $ocsf.dst_endpoint = {
+    ip: ip(move $audit.record.laddr),
+    port: $audit.record.lport?.int(),
+  }
+}
+drop $audit.record.rport?, $audit.record.lport?
