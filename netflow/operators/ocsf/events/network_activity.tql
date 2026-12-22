@@ -220,9 +220,7 @@ if (
   drop $event.post_nat_destination_ipv4_address
 }
 
-// ICMP and ICMPv6 have no ports, and exporters commonly write the message
-// type and code into the destination port instead, so the port elements of
-// these flows stay in `unmapped`.
+// ICMP has no transport ports. Decode its fields below.
 if $event.protocol_identifier? not in [1, 58] {
   $ocsf.src_endpoint.port = move $event.source_transport_port?
   $ocsf.dst_endpoint.port = move $event.destination_transport_port?
@@ -261,6 +259,31 @@ $ocsf.connection_info = {
   protocol_num: move $event.protocol_identifier?,
   tcp_flags: move $event.tcp_control_bits?,
   uid: (move $event.flow_id?).string(),
+}
+// Prefer the separate IPFIX elements over the combined type/code field.
+// Older exporters put the same two octets in the destination port.
+if $ocsf.connection_info.protocol_num in [1, 58] {
+  if $ocsf.connection_info.protocol_num == 1 {
+    $ocsf.connection_info.icmp_type = move $event.icmp_type_ipv4?
+    $ocsf.connection_info.icmp_code = move $event.icmp_code_ipv4?
+    $ocsf._packed = $event.icmp_type_code_ipv4?
+  } else {
+    $ocsf.connection_info.icmp_type = move $event.icmp_type_ipv6?
+    $ocsf.connection_info.icmp_code = move $event.icmp_code_ipv6?
+    $ocsf._packed = $event.icmp_type_code_ipv6?
+  }
+  if $ocsf.connection_info.icmp_type == null and $ocsf.connection_info.icmp_code == null {
+    if $ocsf._packed == null {
+      $ocsf._packed = move $event.destination_transport_port?
+    } else if $ocsf.connection_info.protocol_num == 1 {
+      drop $event.icmp_type_code_ipv4
+    } else {
+      drop $event.icmp_type_code_ipv6
+    }
+    $ocsf.connection_info.icmp_type = int($ocsf._packed / 256)
+    $ocsf.connection_info.icmp_code = bit_and($ocsf._packed, 255)
+  }
+  drop $ocsf._packed
 }
 $ocsf.connection_info.protocol_ver_id = (
   $event.ip_version?.int()
