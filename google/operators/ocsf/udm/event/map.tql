@@ -118,29 +118,19 @@ match ($event.udm.metadata.eventType? else "GENERIC_EVENT") {
     $event.ocsf.class_uid = 3002
     $event.ocsf.activity_id = 2
   }
-  "USER_CREATION" => {
-    @name = "ocsf.account_change"
+  "USER_CREATION" | "USER_CHANGE_PASSWORD" | "USER_DELETION" | "USER_CHANGE_PERMISSIONS" => {
+    @name = "ocsf.user_management"
     $event.ocsf.category_uid = 3
-    $event.ocsf.class_uid = 3001
-    $event.ocsf.activity_id = 1
-  }
-  "USER_CHANGE_PASSWORD" => {
-    @name = "ocsf.account_change"
-    $event.ocsf.category_uid = 3
-    $event.ocsf.class_uid = 3001
-    $event.ocsf.activity_id = 3
-  }
-  "USER_DELETION" => {
-    @name = "ocsf.account_change"
-    $event.ocsf.category_uid = 3
-    $event.ocsf.class_uid = 3001
-    $event.ocsf.activity_id = 6
-  }
-  "USER_CHANGE_PERMISSIONS" => {
-    @name = "ocsf.user_access"
-    $event.ocsf.category_uid = 3
-    $event.ocsf.class_uid = 3005
-    $event.ocsf.activity_id = 1
+    $event.ocsf.class_uid = 3007
+    // UDM does not distinguish grants from revocations. Keep the original
+    // event type as the activity name when the direction is unknown.
+    let $user_activities = {
+      USER_CREATION: 1,
+      USER_DELETION: 3,
+      USER_CHANGE_PASSWORD: 8,
+      USER_CHANGE_PERMISSIONS: 99,
+    }
+    $event.ocsf.activity_id = $user_activities[$event.udm.metadata.eventType]
   }
   "GROUP_CREATION" => {
     @name = "ocsf.group_management"
@@ -337,7 +327,7 @@ if ($event.ocsf.category_uid == 1 or $event.ocsf.category_uid == 3) and $event.u
 }
 // Only these classes have a user, a group, or a file; elsewhere the UDM
 // fields stay in `unmapped`.
-if $event.udm.target?.user? != null and $event.ocsf.class_uid in [3001, 3002, 3005, 3006] {
+if $event.udm.target?.user? != null and $event.ocsf.class_uid in [3002, 3006, 3007] {
   $event.ocsf.user.name = $event.udm.target.user.userDisplayName? else $event.udm.target.user.userid?
   $event.ocsf.user.uid = $event.udm.target.user.userid?
 }
@@ -635,7 +625,7 @@ if $event.ocsf.class_uid != 0 {
   if $event.ocsf.category_uid in [1, 3] {
     drop $event.rest.principal.user.userDisplayName?, $event.rest.principal.user.userid?
   }
-  if $event.ocsf.class_uid in [3001, 3002, 3005, 3006] {
+  if $event.ocsf.class_uid in [3002, 3006, 3007] {
     drop $event.rest.target.user.userDisplayName?, $event.rest.target.user.userid?
   }
   if $event.ocsf.class_uid == 3006 {
