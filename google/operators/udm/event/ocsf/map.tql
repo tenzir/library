@@ -51,6 +51,7 @@ let $default_event_types = {
   "4012": "EMAIL_TRANSACTION",
   "4013": "NETWORK_CONNECTION",
   "4014": "NETWORK_CONNECTION",
+  "4015": "NETWORK_DNS",
   "6001": "GENERIC_EVENT",
   "6002": "STATUS_UPDATE",
   "6003": "RESOURCE_READ",
@@ -412,6 +413,28 @@ match ($event.ocsf.class_uid? else 0) {
     $event.udm.network.email.to = $event.ocsf.email?.to? else $event.ocsf.to?
     if $event.ocsf.email?.subject? != null {
       $event.udm.network.email.subject = [$event.ocsf.email.subject]
+    }
+  }
+  4015 => {
+    $event.udm.network.applicationProtocol = "DNS"
+    $event.udm.network.dns = {
+      id: $event.ocsf.transaction_id?,
+      opcode: 4 if $event.ocsf.activity_id == 3 else 0,
+      responseCode: $event.ocsf.rcode_id?,
+    }
+    if $event.ocsf.activity_id in [1, 2] {
+      $event.udm.network.dns.response = $event.ocsf.activity_id == 2
+    }
+    if $event.ocsf.dns_zone? != null {
+      $event.udm.target.hostname = $event.ocsf.dns_zone
+      // Only the request establishes which type the client asked for.
+      if $event.ocsf.activity_id == 1 {
+        $event.udm.network.dns.questions = [drop_null_fields({
+          name: $event.ocsf.dns_zone,
+          type: 252 if $event.ocsf.transfer_type_id? == 1 else
+                251 if $event.ocsf.transfer_type_id? == 2 else null,
+        })]
+      }
     }
   }
   _ => {}
