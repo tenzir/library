@@ -3,7 +3,8 @@ description: |
   Maps a structured ISC BIND `named` event to OCSF.
 
   The first positional field holds the event produced by `named::parse`.
-  The second receives OCSF DNS Activity (class 4003) or an OCSF Base Event:
+  The second receives DNS Activity (4003), DNS Zone Transfer Activity
+  (4015), or a Base Event:
 
   ```tql
   named::ocsf::map event, ocsf
@@ -71,6 +72,27 @@ if $event.rpz?.type_kind() == "record" {
 // --- OCSF -------------------------------------
 
 match $event.category? {
+  "zone-transfer" => {
+    named::ocsf::base $event, $ocsf
+    @name = "ocsf.dns_zone_transfer_activity"
+    $ocsf.category_uid = 4
+    $ocsf.class_uid = 4015
+    $ocsf.activity_id = 4
+    $ocsf.type_uid = 401504
+    $ocsf.status_id = 1
+    $ocsf.dns_zone = string(move $event.transfer.zone)
+    // The summary does not say whether the transfer was full or incremental.
+    $ocsf.transfer_type_id = 0
+    $ocsf.num_records = int(move $event.transfer.records)
+    $ocsf.duration = int(round(float(move $event.transfer.seconds) * 1000))
+    $ocsf.src_endpoint = {
+      ip: ip(move $event.transfer.peer),
+      port: int(move $event.transfer.port),
+    }
+    if $event.transfer.serial? != null {
+      $ocsf.soa.sequence_number = int(move $event.transfer.serial)
+    }
+  }
   "query" | "query-error" | "query-policy" | "rpz" => {
     named::ocsf::events::dns $event, $ocsf
   }
