@@ -1,7 +1,7 @@
 # OpenAI
 
 Normalize security-relevant Codex OpenTelemetry logs, spans, and selected metrics
-to OCSF 1.9.0. Service names beginning with `codex` identify supported clients,
+to OCSF 1.10.0. Service names beginning with `codex` identify supported clients,
 including `codex_cli_rs`, `codex_exec`, and `codex-app-server`.
 
 ## Normalize telemetry

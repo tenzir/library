@@ -1,7 +1,7 @@
 # Anthropic
 
 Normalize Claude Code OpenTelemetry logs, spans, and selected metrics to
-OCSF 1.9.0. Unknown activity remains a Base Event rather than acquiring an
+OCSF 1.10.0. Unknown activity remains a Base Event rather than acquiring an
 unsupported API or process classification.
 
 ## Normalize telemetry
