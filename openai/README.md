@@ -39,6 +39,7 @@ The mapping preserves these identifiers when the source supplies them:
 | --- | --- |
 | Source event name | `metadata.event_code` |
 | Session ID | `actor.session.uid`; also `ai_agent.instance_uid` where the AI Operation profile applies |
+| Tool on an AI Operation | `ai_capability.name` and `ai_capability.transaction_uid` identify the tool and its invocation. Permission decisions populate `ai_status.permission_result_id`. |
 | Tool-call ID | Unchanged `process.uid` for shell lifecycle, `api.request.uid` for remote calls, otherwise `unmapped.tool_use_id` |
 | Trace ID | `trace.uid` on branches using the Trace profile, otherwise `unmapped.trace_id` |
 | Log's enclosing span ID | `unmapped.span_id`, even when the log has `trace.uid` |
