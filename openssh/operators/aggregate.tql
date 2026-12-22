@@ -59,9 +59,11 @@ args:
 $openssh._role = ("before" if $openssh.template in ["accepted_certificate", "accepted_key", "partial", "postponed", "ssh_connection"]
   else "failure_evidence" if $openssh.template in ["account_locked", "certificate_invalid", "failed", "invalid_user", "max_auth_attempts", "missing_login_user", "pam_authentication_failure", "pam_more_failures", "pam_user_unknown"]
   else "terminal" if $openssh.template in ["accepted", "too_many_authentication_failures"]
-  else "terminal" if $openssh.template == "connection_closed" and $openssh.outcome == "failure"
+  else "terminal" if $openssh.template in ["connection_closed", "connection_reset"]
+    and $openssh.category == "authentication" and $openssh.outcome == "failure"
   else "after" if $openssh.template in ["pam_session_opened", "session_closed", "session_started", "user_child"]
   else "network_logoff" if $openssh.template in ["closing_connection", "disconnected", "received_disconnect", "transferred"]
+  else "network_logoff" if $openssh.template == "connection_reset" and $openssh.category == "ssh"
   else "standalone")
 $openssh._terminal = $openssh._role == "terminal"
 $openssh._terminal_outcome = $openssh.outcome if $openssh._terminal else null
@@ -178,7 +180,7 @@ if $openssh._role == "standalone" {
   // A failed method, also for an invalid user, so that the verdict keeps it.
   _tried = _arecs.where(r => r.o.template in ["failed", "invalid_user"] and r.o.method != null)
   _cert = _arecs.where(r => r.o.template == "certificate_invalid").first()
-  _close = _arecs.where(r => r.o.template == "connection_closed").first()
+  _close = _arecs.where(r => r.o.template in ["connection_closed", "connection_reset"]).first()
   _child = _arecs.where(r => r.o.template == "user_child").map(r => r.o.child_process_id).where(c => c != null).first()
   _start = _arecs.where(r => r.o.template == "session_started").first()
   _end = _arecs.where(r => r.o.template == "session_closed").first()
@@ -203,7 +205,7 @@ if $openssh._role == "standalone" {
 
   // A failed record folds into a terminal close or lock; a postponed record
   // contributes the credential context it announced.
-  _fold_close = _fail != null and _sel.o.template == "connection_closed"
+  _fold_close = _fail != null and _sel.o.template in ["connection_closed", "connection_reset"]
   _fold_lock = _fail != null and _sel.o.template == "account_locked"
   _fold_postponed = _post != null and _sel.o.template != "postponed"
 

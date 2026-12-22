@@ -42,7 +42,7 @@ args:
 let $attempt = r"(?<verb>Accepted|Failed|Partial) %{NOTSPACE:method} for (?:(?<invalid>invalid user) +)?%{NOTSPACE:user} from %{IP:source_ip} port %{POSINT:source_port:int}(?: %{NOTSPACE:protocol})?(?:: %{GREEDYDATA:credential})?"
 let $invalid_user = r"(?:(?<verb>Invalid user) +%{NOTSPACE:user} from %{IP:source_ip}(?: port %{POSINT:source_port:int})?|input_userauth_request: (?<verb>invalid user) +%{NOTSPACE:user})(?: \[(?<phase>preauth)\])?"
 let $max_attempts = r"(?:error: )?(?<verb>maximum authentication attempts exceeded) for (?:(?<invalid>invalid user) )?%{NOTSPACE:user} from %{IP:source_ip} port %{POSINT:source_port:int}(?: %{NOTSPACE:protocol})?(?: \[(?<phase>preauth)\])?"
-let $session_end = r"(?<verb>Disconnected from|Connection closed by)(?: (?<user_state>(?:authenticating |invalid )?user) +%{NOTSPACE:user})? %{IP:source_ip}(?: port %{POSINT:source_port:int})?(?: \[(?<phase>preauth)\])?"
+let $session_end = r"(?<verb>Disconnected from|Connection closed by|Connection reset by)(?: (?<user_state>(?:authenticating |invalid )?user) +%{NOTSPACE:user})? %{IP:source_ip}(?: port %{POSINT:source_port:int})?(?: \[(?<phase>preauth)\])?"
 let $received_disconnect = r"(?:error: )?(?<verb>Received disconnect) from %{IP:source_ip}(?: port %{POSINT:source_port:int})?: ?%{POSINT:disconnect_code:int}:(?: ?(?<disconnect_reason>.*?))?(?: \[(?<phase>preauth)\])?"
 let $pam_open = r"pam_unix\(sshd:session\): session (?<pam_action>opened) for user (?<user>[^ (]+)(?:\(uid=(?<user_id>[0-9]+)\))? by (?:(?<actor_user_name>[^\(]+))?\(uid=(?<actor_user_id>[0-9]+)\)"
 let $pam_close = r"pam_unix\(sshd:session\): session (?<pam_action>closed) for user %{NOTSPACE:user}"
@@ -165,6 +165,11 @@ let $verbs = {
   },
   "Connection closed by": {
     template: "connection_closed",
+    activity: "logon",
+    outcome: null,
+  },
+  "Connection reset by": {
+    template: "connection_reset",
     activity: "logon",
     outcome: null,
   },
@@ -340,21 +345,30 @@ $openssh.category = (
       or $openssh.verb != null
   else null)))))
 
-// Anonymous closes and preauth disconnects describe the transport, not a
+// Anonymous closes, anonymous resets, and preauth disconnects describe the transport, not a
 // login, so they become Network Activity.
 $openssh._anonymous_close = $openssh.template == "connection_closed" and $openssh.user == null
+$openssh._anonymous_reset = $openssh.template == "connection_reset" and $openssh.user == null
 $openssh._preauth_disconnect = $openssh.template == "received_disconnect" and $openssh.phase == "preauth"
-$openssh.category = "network" if $openssh._anonymous_close or $openssh._preauth_disconnect else $openssh.category
-$openssh.activity = "close" if $openssh._anonymous_close or $openssh._preauth_disconnect else $openssh.activity
-$openssh.outcome = "success" if $openssh._anonymous_close else $openssh.outcome
+$openssh.category = "network" if $openssh._anonymous_close or $openssh._anonymous_reset or $openssh._preauth_disconnect else $openssh.category
+$openssh.activity = ("close" if $openssh._anonymous_close or $openssh._preauth_disconnect
+  else "reset" if $openssh._anonymous_reset
+  else $openssh.activity)
+$openssh.outcome = ("success" if $openssh._anonymous_close
+  else "failure" if $openssh._anonymous_reset
+  else $openssh.outcome)
 // After a login, the session process reports the end of the connection. The
 // PAM session close stands for the logoff, so these records become SSH
 // Activity.
 $openssh._session_disconnect = (
   ($openssh.template == "received_disconnect" and not $openssh._preauth_disconnect)
     or ($openssh.template == "disconnected" and $openssh.user_state == "user"))
-$openssh.category = "ssh" if $openssh._session_disconnect else $openssh.category
-$openssh.activity = "close" if $openssh._session_disconnect else $openssh.activity
+$openssh._session_reset = $openssh.template == "connection_reset" and $openssh.user_state == "user"
+$openssh.category = "ssh" if $openssh._session_disconnect or $openssh._session_reset else $openssh.category
+$openssh.activity = ("close" if $openssh._session_disconnect
+  else "reset" if $openssh._session_reset
+  else $openssh.activity)
+$openssh.outcome = "failure" if $openssh._session_reset else $openssh.outcome
 // The penalty and maxstartups messages carry their endpoints in bracketed
 // text rather than plain captures.
 $openssh._drop_connection = $openssh.ssh_action == "drop connection" or $openssh.network_action == "drop connection"
@@ -398,7 +412,7 @@ $openssh = {
   bytes_sent: $openssh.bytes_sent,
   bytes_received: $openssh.bytes_received,
   source_hostname: $openssh.source_hostname,
-  template: ("invalid_user" if ($openssh.template in ["failed", "connection_closed"]
+  template: ("invalid_user" if ($openssh.template in ["failed", "connection_closed", "connection_reset"]
       and ($openssh.invalid != null or $openssh.user_state == "invalid user"))
     else $openssh.template),
   activity: $openssh.activity,
