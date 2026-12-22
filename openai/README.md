@@ -102,7 +102,7 @@ An activity labeled Other has `activity_id=99` and the displayed label in
 | Remote tool decision | API Activity, 6003 | Other: Authorize |
 | MCP or web tool result | API Activity, 6003 | Other: Invoke |
 | MCP hook span with hook server and tool | API Activity, 6003 | Other: Invoke |
-| MCP tool discovery, list_tools_for_server | API Activity, 6003 | Read |
+| MCP tool and resource listing | API Activity, 6003 | List |
 | Configured plugin/application posture observations | API Activity, 6003 | Read |
 | Model request or websocket setup | API Activity, 6003 | Create |
 | User prompt / completed response / turn span | API Activity, 6003 | Other: Prompt / Respond / Turn |
