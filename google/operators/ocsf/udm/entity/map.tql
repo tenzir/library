@@ -30,11 +30,6 @@ match ($event.udm.metadata.entityType? else "UNKNOWN_ENTITYTYPE") {
     @name = "ocsf.inventory_info"
     $event.ocsf.class_uid = 5001
     $event.ocsf.activity_id = 2
-    $event.ocsf.device.hostname = $event.udm.entity?.asset?.hostname? else $event.udm.entity?.hostname?
-    $event.ocsf.device.uid = $event.udm.entity?.asset?.productObjectId?
-    $event.ocsf.device.domain = $event.udm.entity?.asset?.networkDomain?
-    $event.ocsf.device.ip = ip($event.udm.entity?.asset?.ip?[0]? else $event.udm.entity?.ip?[0]?)
-    $event.ocsf.device.mac = $event.udm.entity?.asset?.mac?[0]? else $event.udm.entity?.mac?[0]?
   }
   "USER" => {
     @name = "ocsf.user_inventory"
@@ -44,6 +39,8 @@ match ($event.udm.metadata.entityType? else "UNKNOWN_ENTITYTYPE") {
     $event.ocsf.user.name = $event.udm.entity?.user?.userDisplayName? else $event.udm.entity?.user?.userid?
     $event.ocsf.user.email_addr = $event.udm.entity?.user?.emailAddresses?[0]?
   }
+  // Without a source device, retain the legacy query classes. Live
+  // Evidence Info requires an identifiable device for each result.
   "GROUP" => {
     @name = "ocsf.admin_group_query"
     $event.ocsf.class_uid = 5009
@@ -58,6 +55,7 @@ match ($event.udm.metadata.entityType? else "UNKNOWN_ENTITYTYPE") {
     $event.ocsf.class_uid = 5007
     $event.ocsf.activity_id = 1
     $event.ocsf.query_result_id = 1
+    $event.ocsf.file.type_id = 1
     $event.ocsf.file.name = $event.udm.entity?.file?.names?[0]?
     $event.ocsf.file.path = $event.udm.entity?.file?.fullPath?
     $event.ocsf.file.size = $event.udm.entity?.file?.size?
@@ -118,6 +116,35 @@ match ($event.udm.metadata.entityType? else "UNKNOWN_ENTITYTYPE") {
     $event.ocsf.category_uid = 0
     $event.ocsf.class_uid = 0
     $event.ocsf.activity_id = 99
+  }
+}
+
+if $event.ocsf.class_uid in [5001, 5006, 5007, 5009] {
+  $event.ocsf.device.hostname = $event.udm.entity?.asset?.hostname? else $event.udm.entity?.hostname?
+  $event.ocsf.device.uid = $event.udm.entity?.asset?.productObjectId?
+  $event.ocsf.device.domain = $event.udm.entity?.asset?.networkDomain?
+  $event.ocsf.device.ip = ip($event.udm.entity?.asset?.ip?[0]? else $event.udm.entity?.ip?[0]?)
+  $event.ocsf.device.mac = $event.udm.entity?.asset?.mac?[0]? else $event.udm.entity?.mac?[0]?
+  $event.ocsf.device.type_id = 0
+  if $event.ocsf.class_uid != 5001 {
+    if $event.ocsf.device.hostname != null or $event.ocsf.device.uid != null or
+       $event.ocsf.device.ip != null or $event.ocsf.device.mac != null {
+      @name = "ocsf.evidence_info"
+      match $event.ocsf.class_uid {
+        5006 => {
+          $event.ocsf.query_evidence = {query_type_id: 1, kernel: move $event.ocsf.kernel}
+        }
+        5007 => {
+          $event.ocsf.query_evidence = {query_type_id: 2, file: move $event.ocsf.file}
+        }
+        _ => {
+          $event.ocsf.query_evidence = {query_type_id: 4, group: move $event.ocsf.group}
+        }
+      }
+      $event.ocsf.class_uid = 5040
+    } else {
+      drop $event.ocsf.device
+    }
   }
 }
 
