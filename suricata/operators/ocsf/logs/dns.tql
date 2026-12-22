@@ -149,4 +149,24 @@ if $event.dns == {} {
   drop $event.dns
 }
 
-@name = "ocsf.dns_activity"
+if $ocsf.query?.type? in ["AXFR", "IXFR"] or $ocsf.opcode_id == 4 {
+  @name = "ocsf.dns_zone_transfer_activity"
+  $ocsf.class_uid = 4015
+  $ocsf.dns_zone = move $ocsf.query?.hostname?
+  if $ocsf.opcode_id == 4 {
+    $ocsf.activity_id = 3  // NOTIFY
+  } else if $ocsf.activity_id == 1 {
+    $ocsf.transfer_type_id = 1 if $ocsf.query.type == "AXFR" else 2
+  } else {
+    // The question on a response states what was requested. It does not
+    // establish what was delivered, since IXFR can fall back to AXFR.
+    $event.dns.rrtype = move $ocsf.query.type
+  }
+  $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
+  $ocsf.records = move $ocsf.answers?
+  $ocsf.dns_additional = $ocsf.query_additional? else $ocsf.response_additional?
+  drop $ocsf.query_additional?, $ocsf.response_additional?
+  drop $ocsf.query?, $ocsf.opcode_id, $ocsf.flag_ids
+} else {
+  @name = "ocsf.dns_activity"
+}
