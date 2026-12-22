@@ -77,3 +77,20 @@ let $proto_nums = {
 }
 $ocsf.connection_info.protocol_num = $proto_nums[$event.proto?]?
 $ocsf.connection_info.protocol_name = move $event.proto?
+
+// Zeek uses the originator port for the message type. For paired messages
+// the responder port is the counterpart type, so only decode the code on
+// unpaired errors. Keep ambiguous values in the source tuple.
+if $ocsf.connection_info.protocol_num in [1, 58] and $ocsf.src_endpoint? != null {
+  if $ocsf.src_endpoint.port <= 255 {
+    $ocsf.connection_info.icmp_type = move $ocsf.src_endpoint.port
+  } else {
+    $event.id.orig_p = move $ocsf.src_endpoint.port
+  }
+  if ($ocsf.connection_info.protocol_num == 1 and $ocsf.connection_info.icmp_type? in [3, 4, 5, 11, 12]) or
+     ($ocsf.connection_info.protocol_num == 58 and $ocsf.connection_info.icmp_type? in [1, 2, 3, 4]) {
+    $ocsf.connection_info.icmp_code = move $ocsf.dst_endpoint.port
+  } else {
+    $event.id.resp_p = move $ocsf.dst_endpoint.port
+  }
+}
