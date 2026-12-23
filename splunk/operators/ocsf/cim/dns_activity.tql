@@ -17,7 +17,7 @@ match $event.cim.message_type? {
   "Response" => {
     $event.ocsf.activity_id = 2
   }
-  _ if $event.cim.answer? != null or $event.cim.reply_code? != null or $event.cim.reply_code_id? != null => {
+  _ if $event.cim.answer?.length() > 0 or $event.cim.reply_code? != null or $event.cim.reply_code_id? != null => {
     $event.ocsf.activity_id = 2
   }
   _ => {
@@ -51,6 +51,7 @@ if $event.ocsf.metadata.product.name == null {
 }
 
 $event.ocsf.connection_info = {
+  direction_id: 0,
   protocol_name: move $event.cim.transport?,
 }
 match $event.ocsf.connection_info.protocol_name {
@@ -69,9 +70,9 @@ match $event.ocsf.connection_info.protocol_name {
 // --- OCSF: primary DNS attributes -------------
 
 $event.ocsf.opcode = move $event.cim.query_type?
+$event.ocsf.transaction_id = move $event.cim.transaction_id?
 $event.ocsf.query = {
   hostname: move $event.cim.query?,
-  packet_uid: move $event.cim.transaction_id?,
   type: move $event.cim.record_type?,
 }
 match $event.ocsf.opcode {
@@ -224,14 +225,24 @@ match $event.ocsf.rcode_id {
 
 // --- OCSF: endpoint attributes ----------------
 
-$event.ocsf.src_endpoint = {
-  ip: move $event.cim.src_ip?,
-  port: move $event.cim.src_port?,
+// CIM can supply a display name without an IP, or omit a peer entirely.
+if $event.cim.src_ip? != null or $event.cim.src? != null {
+  $event.ocsf.src_endpoint = {
+    ip: move $event.cim.src_ip?,
+    port: move $event.cim.src_port?,
+  }
+  if $event.ocsf.src_endpoint.ip == null {
+    $event.ocsf.src_endpoint.name = string(move $event.cim.src)
+  }
 }
-
-$event.ocsf.dst_endpoint = {
-  ip: move $event.cim.dest_ip?,
-  port: move $event.cim.dest_port?,
+if $event.cim.dest_ip? != null or $event.cim.dest? != null {
+  $event.ocsf.dst_endpoint = {
+    ip: move $event.cim.dest_ip?,
+    port: move $event.cim.dest_port?,
+  }
+  if $event.ocsf.dst_endpoint.ip == null {
+    $event.ocsf.dst_endpoint.name = string(move $event.cim.dest)
+  }
 }
 
 // --- Finalize ---------------------------------
