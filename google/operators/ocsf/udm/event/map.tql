@@ -453,16 +453,27 @@ match $event.ocsf.class_uid {
     if type_kind($event.ocsf.query.type) in ["int", "uint"] {
       $event.ocsf.query.type = $rr_types[$event.ocsf.query.type.string()]? else f"TYPE{$event.ocsf.query.type}"
     }
-    if $event.udm.network?.dns?.opcode? == 4 or $event.ocsf.query.type in ["AXFR", "IXFR"] {
+    if $event.udm.network?.dns?.opcode? == 4 or $event.ocsf.query.type in ["AXFR", "IXFR"] or
+       $event.udm.metadata.productEventType? == "DNS Zone Transfer Activity" {
       @name = "ocsf.dns_zone_transfer_activity"
       $event.ocsf.class_uid = 4015
-      $event.ocsf.dns_zone = move $event.ocsf.query.hostname
+      if $event.udm.metadata.productEventType? == "DNS Zone Transfer Activity" {
+        $event.ocsf.dns_zone = $event.udm.network?.dns?.questions?[0]?.name? else $event.udm.additional?.ocsf_dns_zone?
+        $event.ocsf.transfer_type_id = $event.udm.additional?.ocsf_transfer_type_id?
+        if $event.ocsf.transfer_type_id == 99 {
+          $event.ocsf.transfer_type = $event.udm.additional?.ocsf_transfer_type?
+        }
+      } else {
+        $event.ocsf.dns_zone = $event.ocsf.query.hostname
+      }
       // The question identifies the requested transfer, not the result.
       if $event.udm.network?.dns?.opcode? == 4 {
         $event.ocsf.activity_id = 3
       } else if $event.udm.network?.dns?.response? == false {
         $event.ocsf.activity_id = 1
-        $event.ocsf.transfer_type_id = 1 if $event.ocsf.query.type == "AXFR" else 2
+        if $event.ocsf.query.type in ["AXFR", "IXFR"] {
+          $event.ocsf.transfer_type_id = 1 if $event.ocsf.query.type == "AXFR" else 2
+        }
       } else if $event.udm.network?.dns?.response? == true {
         $event.ocsf.activity_id = 2
       } else {
@@ -702,6 +713,12 @@ if $event.ocsf.class_uid != 0 {
     }
     4003 | 4015 => {
       drop $event.rest.network.dns.id?
+      if $event.udm.metadata.productEventType? == "DNS Zone Transfer Activity" {
+        drop $event.rest.additional.ocsf_dns_zone?, $event.rest.additional.ocsf_transfer_type_id?
+        if $event.ocsf.transfer_type_id? == 99 {
+          drop $event.rest.additional.ocsf_transfer_type?
+        }
+      }
       if $event.ocsf.activity_id != 1 {
         drop $event.rest.network.dns.responseCode?
       }

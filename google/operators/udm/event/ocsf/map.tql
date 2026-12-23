@@ -416,6 +416,8 @@ match ($event.ocsf.class_uid? else 0) {
     }
   }
   4015 => {
+    // Responses and summaries can lack a question identifying the transfer.
+    $event.udm.metadata.productEventType = "DNS Zone Transfer Activity"
     $event.udm.network.applicationProtocol = "DNS"
     $event.udm.network.dns = {
       id: $event.ocsf.transaction_id?,
@@ -425,15 +427,21 @@ match ($event.ocsf.class_uid? else 0) {
     if $event.ocsf.activity_id in [1, 2] {
       $event.udm.network.dns.response = $event.ocsf.activity_id == 2
     }
-    if $event.ocsf.dns_zone? != null {
-      $event.udm.target.hostname = $event.ocsf.dns_zone
-      // Only the request establishes which type the client asked for.
-      if $event.ocsf.activity_id == 1 {
-        $event.udm.network.dns.questions = [drop_null_fields({
-          name: $event.ocsf.dns_zone,
-          type: 252 if $event.ocsf.transfer_type_id? == 1 else
-                251 if $event.ocsf.transfer_type_id? == 2 else null,
-        })]
+    // Only the request establishes which type the client asked for.
+    // Keep the zone separate from the destination name server.
+    if $event.ocsf.activity_id == 1 and $event.ocsf.dns_zone? != null {
+      $event.udm.network.dns.questions = [drop_null_fields({
+        name: $event.ocsf.dns_zone,
+        type: 252 if $event.ocsf.transfer_type_id? == 1 else
+              251 if $event.ocsf.transfer_type_id? == 2 else null,
+      })]
+    } else {
+      $event.udm.additional.ocsf_dns_zone = $event.ocsf.dns_zone?
+    }
+    if $event.udm.network.dns.questions?[0]?.type? == null {
+      $event.udm.additional.ocsf_transfer_type_id = $event.ocsf.transfer_type_id?
+      if $event.ocsf.transfer_type_id? == 99 {
+        $event.udm.additional.ocsf_transfer_type = $event.ocsf.transfer_type?
       }
     }
   }
