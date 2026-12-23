@@ -1,0 +1,63 @@
+---
+description: User Right Adjusted (EID 4703) → OCSF Entity Management (3004, Update)
+args:
+  positional:
+    - name: windows
+      description: The Windows event to map.
+      type: field
+    - name: ocsf
+      description: The field that receives the OCSF event.
+      type: field
+---
+
+@name = "ocsf.entity_management"
+
+$ocsf.category_uid = 3
+$ocsf.class_uid = 3004
+$ocsf.activity_id = 3  // Update
+$ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
+// The audit keywords tell whether the change succeeded.
+microsoft::windows::ocsf::audit_status $windows, $ocsf
+
+// A process enabled or disabled privileges that the access token of a logon
+// session already holds, such as with AdjustTokenPrivileges. The account's
+// user rights stay the same, so the event updates the token, not the user.
+// Both lists stay in one event, also when a record enables some privileges
+// and disables others.
+$ocsf.entity = {
+  type_id: 99,  // Other
+  type: "Access Token",
+  user: {
+    uid: move $windows.EventData.TargetUserSid,
+    name: move $windows.EventData.TargetUserName,
+    domain: move $windows.EventData.TargetDomainName,
+  },
+  data: {
+    logon_id: move $windows.EventData.TargetLogonId,
+    enabled_privileges: (move $windows.EventData.EnabledPrivilegeList?).trim().split_regex(r"\s+"),
+    disabled_privileges: (move $windows.EventData.DisabledPrivilegeList?).trim().split_regex(r"\s+"),
+  },
+}
+
+$ocsf.actor = {
+  user: {
+    uid: move $windows.EventData.SubjectUserSid,
+    name: move $windows.EventData.SubjectUserName,
+    domain: move $windows.EventData.SubjectDomainName,
+  },
+  session: {
+    uid_alt: move $windows.EventData.SubjectLogonId,
+  },
+}
+if $windows.EventData.ProcessId? != null or $windows.EventData.ProcessName? != null {
+  $ocsf.actor.process = {
+    pid: int(move $windows.EventData.ProcessId?, base=16),
+    path: move $windows.EventData.ProcessName?,
+  }
+  $ocsf.actor.process.name = $ocsf.actor.process.path?.split("\\")[-1]?
+  $ocsf.actor.process.file = {
+    name: $ocsf.actor.process.name,
+    path: $ocsf.actor.process.path,
+    type_id: 8,
+  }
+}

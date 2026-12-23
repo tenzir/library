@@ -1,0 +1,54 @@
+---
+description: Object Handle Closed (EID 4658) → OCSF Windows Resource Activity (201003, Other)
+args:
+  positional:
+    - name: windows
+      description: The Windows event to map.
+      type: field
+    - name: ocsf
+      description: The field that receives the OCSF event.
+      type: field
+---
+
+@name = "ocsf.windows_resource_activity"
+
+$ocsf.category_uid = 1
+$ocsf.class_uid = 201003
+// Windows Resource Activity has no activity for closing a handle.
+$ocsf.activity_id = 99  // Other
+$ocsf.activity_name = "Close"
+$ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
+// The audit keywords tell the outcome.
+microsoft::windows::ocsf::audit_status $windows, $ocsf
+
+// The event names the handle, but neither the type nor the name of its
+// object. The handle request (4656) with the same handle ID and process
+// names them.
+$ocsf.win_resource = {
+  uid: move $windows.EventData.HandleId,
+  svc_name: move $windows.EventData.ObjectServer?,
+  type_id: 0,  // Unknown
+}
+
+$ocsf.actor = {
+  user: {
+    uid: move $windows.EventData.SubjectUserSid,
+    name: move $windows.EventData.SubjectUserName,
+    domain: move $windows.EventData.SubjectDomainName,
+  },
+  session: {
+    uid_alt: move $windows.EventData.SubjectLogonId,
+  },
+}
+if $windows.EventData.ProcessId? != null or $windows.EventData.ProcessName? != null {
+  $ocsf.actor.process = {
+    pid: int(move $windows.EventData.ProcessId?, base=16),
+    path: move $windows.EventData.ProcessName?,
+  }
+  $ocsf.actor.process.name = $ocsf.actor.process.path?.split("\\")[-1]?
+  $ocsf.actor.process.file = {
+    name: $ocsf.actor.process.name,
+    path: $ocsf.actor.process.path,
+    type_id: 8,
+  }
+}
