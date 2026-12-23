@@ -1,0 +1,76 @@
+---
+description: |
+  Linux Audit file system calls → OCSF File System Activity (1001).
+args:
+  positional:
+    - name: audit
+      type: field
+      description: The prepared Linux Audit event to read.
+    - name: ocsf
+      type: field
+      description: The OCSF event to build.
+  named:
+    - name: activity_id
+      type: int
+      description: The OCSF File System Activity identifier.
+---
+
+@name = "ocsf.file_activity"
+$ocsf.category_uid = 1
+$ocsf.class_uid = 1001
+$ocsf.activity_id = $activity_id
+
+auditd::ocsf::actor $audit.syscall, $audit.syscall_enriched, $ocsf.actor
+$ocsf.actor.process.cmd_line = $audit.proctitle?.join(" ")
+$ocsf.actor.process.working_directory = $audit.cwd
+drop $audit.proctitle?
+
+// The `*at` system calls name a relative path from a directory descriptor
+// argument, and only the special value AT_FDCWD means the working directory.
+// The descriptor for the old name comes first; linkat and renameat take a
+// second one for the new name, symlinkat only one for the link.
+let $old_dirfd = {
+  openat: "a0", openat2: "a0", mkdirat: "a0", mknodat: "a0", unlinkat: "a0",
+  fchmodat: "a0", fchmodat2: "a0", fchownat: "a0", utimensat: "a0", futimesat: "a0",
+  readlinkat: "a0", renameat: "a0", renameat2: "a0", linkat: "a0",
+}
+let $new_dirfd = {renameat: "a2", renameat2: "a2", linkat: "a2", symlinkat: "a1"}
+let $at_fdcwd = ["ffffff9c", "ffffffffffffff9c"]
+$audit._old_fd = $old_dirfd[$audit.name]?
+$audit._new_fd = $new_dirfd[$audit.name]? else $audit._old_fd
+$audit._cwd = $audit.cwd if $audit._old_fd == null or $audit.syscall[$audit._old_fd]? in $at_fdcwd else null
+$audit._new_cwd = $audit.cwd if $audit._new_fd == null or $audit.syscall[$audit._new_fd]? in $at_fdcwd else null
+// An open call that creates the file lists it as CREATE.
+if $activity_id == 14 and $audit.paths.where(p => p.fields.nametype? == "CREATE").length() > 0 {
+  $ocsf.activity_id = 1
+}
+// A rename deletes the old name and creates the new one. Deletions and
+// creations name their object the same way. Other calls name it NORMAL.
+// Directory entries as PARENT only give context.
+$audit._source = $audit.paths.where(p => p.fields.nametype? == "DELETE").first()
+$audit._result = $audit.paths.where(p => p.fields.nametype? == "CREATE").first()
+$audit._other = $audit.paths.where(p => p.fields.nametype? not in ["PARENT", "DELETE", "CREATE"]).first()
+$audit._file = (
+  $audit._source if $ocsf.activity_id in [4, 5]
+  else ($audit._result if $ocsf.activity_id == 1
+  else $audit._other)
+)
+$audit._items = [$audit._file?.fields?.item?]
+// A created file is the new name of the call.
+$audit._file_cwd = $audit._new_cwd if $ocsf.activity_id == 1 else $audit._cwd
+if $audit._file != null {
+  auditd::ocsf::file $audit._file, $audit._file_cwd, $ocsf.file
+}
+$audit._mapped = [$audit._file]
+if $ocsf.activity_id == 5 and $audit._result != null {
+  auditd::ocsf::file $audit._result, $audit._new_cwd, $ocsf.file_result
+  $audit._items = [...$audit._items, $audit._result?.fields?.item?]
+  $audit._mapped = [$audit._file, $audit._result]
+}
+// The mapped records give up the fields they contributed; the other PATH
+// records stay as they are.
+$audit.paths = [
+  ...$audit.paths.where(p => p.fields.item? not in $audit._items),
+  ...$audit._mapped.where(p => p != null),
+]
+drop $audit._file, $audit._result, $audit._source, $audit._other, $audit._items, $audit._mapped, $audit._cwd, $audit._new_cwd, $audit._file_cwd, $audit._old_fd, $audit._new_fd

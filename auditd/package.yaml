@@ -1,0 +1,84 @@
+id: auditd
+name: Linux Audit
+author: Tenzir
+author_icon: https://raw.githubusercontent.com/tenzir/library/main/.tenzir.svg
+package_icon: https://raw.githubusercontent.com/tenzir/library/main/.tenzir.svg
+
+description: |
+  The [Linux Audit](https://github.com/linux-audit/audit-userspace) framework
+  records system calls, logins, account changes, and security policy
+  decisions. The kernel and userspace programs emit audit records, and the
+  `auditd` daemon writes them to `/var/log/audit/audit.log`. This package
+  parses those records, assembles them into audit events, and maps the events
+  to OCSF.
+
+  Use `auditd::ocsf::normalize` on a stream of `audit.log` lines:
+
+  ```tql
+  from_file "/var/log/audit/audit.log" {
+    read_lines
+  }
+  auditd::ocsf::normalize
+  ```
+
+  For staged processing, combine `auditd::parse`, `auditd::assemble`,
+  `auditd::aggregate`, and `auditd::ocsf::map`.
+
+  ## Records and events
+
+  The kernel describes one audited system call with several records that share
+  a stamp: `SYSCALL` with the process and the outcome, `EXECVE` with the
+  arguments, `CWD`, one `PATH` record per file, `SOCKADDR`, `PROCTITLE`, and
+  records of security modules such as `AVC`. `auditd::assemble` groups them by
+  node, time, and serial number in short windows on their arrival time and does not
+  depend on the `EOE` marker. Userspace records, such as the PAM records of a
+  login, form events of their own.
+
+  A window closes after one second without a record, or five seconds after it
+  opened. In the rare case that the records of one event arrive on both sides
+  of that limit, they become two events, each with its own lines.
+
+  A login through PAM leaves several such events: the credential and account
+  checks, the credentials, the login session, and the session start, and at
+  the end the session close. `auditd::aggregate` combines them into one logon
+  or account switch per login attempt and one logoff per session end. It
+  correlates by node, the process that runs the PAM stack, and the audit
+  session.
+
+  ## OCSF mapping
+
+  The mapping covers process execution and termination, file creation,
+  changes, renames, and deletions, network connections, logins, logouts,
+  account switches, sudo commands, user and group management, audit rule and
+  daemon changes, systemd services, package installations, eBPF programs and
+  kernel modules, and SELinux, AppArmor, fapolicyd, and seccomp decisions. System
+  calls without a more specific class become OCSF Kernel Activity. Records
+  without a mapping become OCSF Base Events. The normalizer keeps the original
+  lines in `raw_data` and the fields without an OCSF attribute in `unmapped`.
+
+  The actor is the process that a record describes. `actor.user` is its login
+  user (`auid`), who stays the same across `su` and `sudo`, and
+  `actor.process.user` is the user that the process runs as (`uid`).
+
+  ## Inputs and formats
+
+  The package reads the native `RAW` and `ENRICHED` log formats of `auditd`,
+  with or without the `node=` prefix of the `name_format` setting and of
+  forwarded events. Set `name_format` to `hostname` or `fqd` so that every
+  event names its host; without it, the events have no device.
+
+  The systemd journal also collects kernel audit records. Use
+  `auditd::adapters::journal` to rebuild the native line from a journal entry
+  with `_TRANSPORT=audit`, and `auditd::adapters::syslog` for the records that
+  the audit dispatcher's Syslog plugin forwards, and tell the normalizer the
+  service that logged them with `log_provider="journald"` or
+  `log_provider=null`. The JSON output of other
+  audit collectors has its own layout and is not covered.
+
+  The mapping resolves system call numbers for x86-64, i386, and AArch64.
+  Events complete within seconds; the time stamps of the records, such as
+  those of the kernel backlog at daemon start, do not delay or drop them.
+
+categories:
+- sources
+- mappings

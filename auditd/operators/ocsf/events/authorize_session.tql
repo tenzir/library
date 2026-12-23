@@ -1,0 +1,37 @@
+---
+description: |
+  Linux Audit `USER_ROLE_CHANGE` → OCSF Authorize Session (3003).
+args:
+  positional:
+    - name: audit
+      type: field
+      description: The prepared Linux Audit event to read.
+    - name: ocsf
+      type: field
+      description: The OCSF event to build.
+---
+
+let $unset = ["4294967295", "-1", "unset"]
+
+@name = "ocsf.authorize_session"
+$ocsf.category_uid = 3
+$ocsf.class_uid = 3003
+// pam_selinux selects the SELinux context of a new session. Its role is the
+// role that the session receives.
+$ocsf.activity_id = 3
+// The session belongs to the login user.
+if $audit.record.auid? != null and $audit.record.auid not in $unset {
+  $ocsf.user = {
+    uid: $audit.record.auid,
+    name: $audit.record_enriched.AUID? if $audit.record_enriched.AUID? not in $unset else null,
+  }
+}
+if $audit.record.ses? != null and $audit.record.ses not in $unset {
+  $ocsf.session = {uid: $audit.record.ses}
+}
+$audit._role = $audit.record["selected-context"]?.split(":")[1]?
+if $audit._role != null {
+  $ocsf.iam_roles = [{name: $audit._role}]
+}
+drop $audit._role
+auditd::ocsf::actor $audit.record, $audit.record_enriched, $ocsf.actor, login_user=false
