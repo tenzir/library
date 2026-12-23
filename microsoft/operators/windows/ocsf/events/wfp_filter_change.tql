@@ -1,0 +1,56 @@
+---
+description: Windows Filtering Platform Filter Changed (EID 5447) → OCSF Entity Management (3004)
+args:
+  positional:
+    - name: windows
+      description: The Windows event to map.
+      type: field
+    - name: ocsf
+      description: The field that receives the OCSF event.
+      type: field
+---
+
+@name = "ocsf.entity_management"
+
+$ocsf.category_uid = 3
+$ocsf.class_uid = 3004
+// Windows adds or deletes the filter. Any other change type stays Other, named
+// by the change type.
+let $activity_ids = {Add: 1, Delete: 4}
+$ocsf.activity_id = $activity_ids[$windows.EventData.ChangeType? else ""]? else 99
+if $ocsf.activity_id == 99 {
+  $ocsf.activity_name = $windows.EventData.ChangeType? else "Change"
+}
+drop $windows.EventData.ChangeType?
+$ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
+// The audit keywords tell whether the change succeeded.
+microsoft::windows::ocsf::audit_status $windows, $ocsf
+
+// The filter key identifies the filter across reboots, whereas the filter ID
+// is only valid while the filter engine runs. The conditions, the action, the
+// weight, the provider, and the callout stay in unmapped.
+$ocsf.entity = {
+  uid: move $windows.EventData.FilterKey?,
+  name: move $windows.EventData.FilterName?,
+  type_id: 99,  // Other
+  type: "Windows Filtering Platform Filter",
+  data: {
+    filter_id: move $windows.EventData.FilterId?,
+    layer_key: move $windows.EventData.LayerKey?,
+    layer_name: move $windows.EventData.LayerName?,
+  },
+}
+
+// The service that changed the filter names its account in UserName as
+// `DOMAIN\name`.
+$ocsf.actor = {}
+if $windows.EventData.UserName? != null {
+  microsoft::windows::ocsf::account $windows.EventData.UserName, $ocsf.actor.user
+}
+if $windows.EventData.UserSid? != null {
+  $ocsf.actor.user.uid = move $windows.EventData.UserSid
+}
+// Unlike most Security events, this one writes the process ID in decimal.
+if $windows.EventData.ProcessId? != null {
+  $ocsf.actor.process = {pid: (move $windows.EventData.ProcessId).int()}
+}

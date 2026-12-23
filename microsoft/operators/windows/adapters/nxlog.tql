@@ -17,7 +17,9 @@ description: |
   - Community Edition drops unnamed `<Data>` elements, `<Binary>`, and
     `UserData`, so their values are lost. For Eventlog 104 and Security 1102,
     the adapter rebuilds `UserData` from the account that NXLog resolves and
-    from the English message, but the client process is lost.
+    from the English message, but the client process is lost. For Windows
+    PowerShell 800, the adapter rebuilds the unnamed elements from the
+    English message.
   - It writes event data fields next to its own fields and overwrites those
     whose name matches an NXLog field in any case, such as `ProcessId`,
     `EventType`, `Version`, `AccountName`, `Domain`, `Category`, or
@@ -234,6 +236,21 @@ if type_kind($windows.nxlog.EventXML?) == "string" {
         and $windows.message.match_regex(r"\nService Account: +[^\r\n]")
     ) {
       $windows.canonical.EventData.AccountName = $windows.message.replace_regex(r"(?s)^.*?\nService Account: +([^\r\n]*).*$", r"\1")
+    } else if (
+      $windows.canonical.System.Provider.Name == "PowerShell"
+        and $windows.canonical.System.EventID.int() == 800
+        and $windows.canonical.EventData.param1? == null
+        and $windows.message.match_regex(r"(?s)^Pipeline execution details for command line: .*\r?\n\r?\nContext Information:")
+    ) {
+      // The classic Windows PowerShell log writes only unnamed inserts, which
+      // Community Edition drops. The English message renders them as
+      // `Pipeline execution details for command line: %1. `, followed by
+      // `Context Information: %2` and `Details: %3` paragraphs.
+      $windows.canonical.EventData.param1 = $windows.message.replace_regex(r"(?s)^Pipeline execution details for command line: (.*?)\. *\r?\n\r?\nContext Information:.*$", r"\1")
+      $windows.canonical.EventData.param2 = $windows.message.replace_regex(r"(?s)^.*?\r?\n\r?\nContext Information: *\r?\n(.*?)(?:\r?\n\r?\nDetails:.*)?$", r"\1")
+      if $windows.message.match_regex(r"\r?\n\r?\nDetails: *\r?\n") {
+        $windows.canonical.EventData.param3 = $windows.message.replace_regex(r"(?s)^.*?\r?\n\r?\nDetails: *\r?\n(.*)$", r"\1")
+      }
     }
   }
   if $windows.canonical.EventData.is_empty() {

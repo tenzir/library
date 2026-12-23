@@ -1,0 +1,54 @@
+---
+description: Group Membership Information (EID 4627) → OCSF Authorize Session (3003, Assign Groups)
+args:
+  positional:
+    - name: windows
+      description: The Windows event to map.
+      type: field
+    - name: ocsf
+      description: The field that receives the OCSF event.
+      type: field
+---
+
+@name = "ocsf.authorize_session"
+
+$ocsf.category_uid = 3
+$ocsf.class_uid = 3003
+$ocsf.activity_id = 2  // Assign Groups
+$ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
+// The audit keywords tell the outcome.
+microsoft::windows::ocsf::audit_status $windows, $ocsf
+
+$ocsf.user = {
+  uid: move $windows.EventData.TargetUserSid,
+  name: move $windows.EventData.TargetUserName,
+  domain: move $windows.EventData.TargetDomainName,
+}
+
+$ocsf.session = {
+  uid_alt: move $windows.EventData.TargetLogonId,
+}
+
+// Network logons have no subject: Windows writes the NULL SID and `-`.
+if $windows.EventData.SubjectUserSid? != null or $windows.EventData.SubjectUserName? != null {
+  $ocsf.actor = {
+    user: {
+      uid: move $windows.EventData.SubjectUserSid?,
+      name: move $windows.EventData.SubjectUserName?,
+      domain: move $windows.EventData.SubjectDomainName?,
+    },
+    session: {
+      uid_alt: move $windows.EventData.SubjectLogonId?,
+    },
+  }
+}
+
+// Windows lists the group SIDs as `%{S-1-…}`, separated by whitespace or
+// line breaks. A logon with more groups than fit into one record spreads them
+// over several records, which EventIdx and EventCountTotal number in
+// unmapped. Each record keeps its groups in one event.
+if $windows.EventData.GroupMembership? != null {
+  $ocsf.groups = (move $windows.EventData.GroupMembership).trim().split_regex(r"\s+").map(sid => {
+    uid: sid.replace_regex(r"^%\{(.*)\}$", r"\1"),
+  })
+}
