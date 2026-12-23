@@ -1,6 +1,6 @@
 ---
 title: OCSF 1.10 application identity for STIX
-type: breaking
+type: change
 authors:
   - zedoraps
 prs:

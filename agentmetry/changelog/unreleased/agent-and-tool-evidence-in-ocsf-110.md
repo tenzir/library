@@ -1,6 +1,6 @@
 ---
 title: Agent and tool evidence in OCSF 1.10
-type: feature
+type: change
 authors:
   - zedoraps
 prs:

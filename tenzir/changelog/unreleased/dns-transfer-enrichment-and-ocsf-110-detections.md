@@ -1,6 +1,6 @@
 ---
 title: DNS transfer enrichment and OCSF 1.10 detections
-type: feature
+type: change
 authors:
   - zedoraps
 prs:
