@@ -1,0 +1,30 @@
+---
+pre-compare: sort
+---
+
+// Verifies that the parser and mapper only write their selected output fields,
+// preserve unrelated siblings, and accept nested field paths.
+from {
+  marker: "parsed",
+  radius: {
+    time: 2026-01-01T00:00:00Z,
+    message: "(42) Login OK: [alice@example.test] (from client ap-1 port 0 cli 00-00-5E-00-53-10)",
+    keep: "inner-parsed",
+  },
+}, {
+  marker: "parser-error",
+  radius: {
+    time: 2026-01-01T00:00:00Z,
+    keep: "inner-error",
+  },
+}
+
+radius::parse radius.message?, radius.event
+radius.event.time = radius.time
+radius::ocsf::map radius.event, radius.ocsf
+radius.ocsf.raw_data = radius.message?
+radius.ocsf.unmapped.source_keep = move radius.keep
+radius.ocsf.unmapped.outer_marker = move marker
+this = ocsf_cast(radius.ocsf)
+
+drop_null_fields
