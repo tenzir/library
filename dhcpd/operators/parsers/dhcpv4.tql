@@ -11,7 +11,7 @@ args:
 ---
 
 let $dhcpv4_classifier_pattern = "^(?:DHCP4o6 )?(?:DHCPREQUEST |DHCPDISCOVER |DHCPOFFER |DHCPACK |DHCPRELEASE |DHCPDECLINE |DHCPINFORM |DHCPNAK |DHCPLEASE)"
-let $dhcpv4_grok_pattern = "^(?:DHCP4o6 )?(?:%{DHCPV4_REQUEST}|%{DHCPV4_DISCOVER}|%{DHCPV4_REPLY_ON}|%{DHCPV4_RELEASE_REQUESTED}|%{DHCPV4_RELEASE}|%{DHCPV4_DECLINE}|%{DHCPV4_INFORM}|%{DHCPV4_ACK_TO}|%{DHCPV4_NAK}|%{DHCPV4_LEASE}|%{GREEDYDATA:other})$"
+let $dhcpv4_grok_pattern = "^(?:DHCP4o6 )?(?:%{DHCPV4_REQUEST}|%{DHCPV4_DISCOVER}|%{DHCPV4_REPLY_ON}|%{DHCPV4_RELEASE_REQUESTED}|%{DHCPV4_RELEASE}|%{DHCPV4_DECLINE}|%{DHCPV4_INFORM}|%{DHCPV4_ACK_TO}|%{DHCPV4_NAK}|%{DHCPV4_LEASE_QUERY}|%{DHCPV4_LEASE}|%{GREEDYDATA:other})$"
 let $dhcpv4_request_grok = r"(?<message_type>DHCPREQUEST) for %{IP:requested_address}(?: \(%{IP:server_identifier}\))? from (?:(?<client_id>%{MAC:client_mac})|%{DATA:client_id})(?: \(%{DATA:client_hostname}\))? via %{DATA:via}(?:: %{GREEDYDATA:reason})?"
 let $dhcpv4_discover_grok = r"(?<message_type>DHCPDISCOVER) from (?:(?<client_id>%{MAC:client_mac})|%{DATA:client_id})(?: \(%{DATA:client_hostname}\))? via %{DATA:via}(?:: %{GREEDYDATA:reason})?"
 let $dhcpv4_reply_on_grok = r"(?<message_type>DHCPOFFER|DHCPACK) on %{IP:lease_ip} to (?:(?<client_id>%{MAC:client_mac})|%{DATA:client_id})(?: \(%{DATA:client_hostname}\))? via %{DATA:via}"
@@ -22,6 +22,10 @@ let $dhcpv4_inform_grok = "(?<message_type>DHCPINFORM) from %{IP:client_ip} via 
 let $dhcpv4_ack_to_grok = r"(?<message_type>DHCPACK) to %{IP:client_ip} \((?:(?<client_hardware>%{MAC:client_mac})|%{DATA:client_hardware})\) via %{DATA:via}"
 let $dhcpv4_nak_grok = "(?<message_type>DHCPNAK) on %{IP:client_ip} to (?:(?<client_hardware>%{MAC:client_mac})|%{DATA:client_hardware}) via %{DATA:via}"
 let $dhcpv4_lease_grok = "(?<message_type>DHCPLEASE[A-Za-z0-9_]*) from (?:(?<client_id>%{MAC:client_mac})|%{DATA:client_id}) via %{DATA:via}: %{GREEDYDATA:reason}"
+// DHCPD logs a DHCPLEASEQUERY from the relay or access concentrator that sent
+// it and the reply that it sends back, along with the queried IP address,
+// client ID, or MAC address. A query that DHCPD drops states only the reason.
+let $dhcpv4_lease_query_grok = r"(?<message_type>DHCPLEASEQUERY|DHCPLEASEUNKNOWN|DHCPLEASEACTIVE|DHCPLEASEUNASSIGNED) (?<lease_query_direction>from|to) %{IPV4:lease_query_peer}(?: for (?:IP %{IPV4:lease_query_ip}|client-id %{NOTSPACE:lease_query_client_id}|MAC address %{MAC:lease_query_mac})(?: \(%{INT:lease_query_associated_ips} associated IPs\))?)?(?:: %{GREEDYDATA:reason})?"
 let $dhcpv4_pattern_definitions = {
   DHCPV4_REQUEST: $dhcpv4_request_grok,
   DHCPV4_DISCOVER: $dhcpv4_discover_grok,
@@ -32,6 +36,7 @@ let $dhcpv4_pattern_definitions = {
   DHCPV4_INFORM: $dhcpv4_inform_grok,
   DHCPV4_ACK_TO: $dhcpv4_ack_to_grok,
   DHCPV4_NAK: $dhcpv4_nak_grok,
+  DHCPV4_LEASE_QUERY: $dhcpv4_lease_query_grok,
   DHCPV4_LEASE: $dhcpv4_lease_grok,
 }
 
@@ -69,6 +74,20 @@ if $source.match_regex($dhcpv4_classifier_pattern) {
     }
     $event.server = {
       ip: $event.server_identifier? else $event.server_ip?,
+    }
+    if $event.lease_query_peer? != null {
+      // The peer asks about or learns of a lease that it does not hold, so it
+      // is the client of the exchange. A query without a relay address names
+      // the peer 0.0.0.0.
+      $event.client.ip = ip($event.lease_query_peer) if $event.lease_query_peer != "0.0.0.0"
+      drop $event.lease_query_peer
+      $event.lease_query = {
+        direction: move $event.lease_query_direction,
+        ip: ip(move $event.lease_query_ip?),
+        client_id: move $event.lease_query_client_id?,
+        mac: move $event.lease_query_mac?,
+        associated_ips: int(move $event.lease_query_associated_ips?),
+      }
     }
     $event.lease = {
       found: $event.lease_found? == "found",
