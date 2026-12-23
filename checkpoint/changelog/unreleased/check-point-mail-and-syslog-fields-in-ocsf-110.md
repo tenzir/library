@@ -1,6 +1,6 @@
 ---
 title: Check Point mail and syslog fields in OCSF 1.10
-type: breaking
+type: change
 authors:
   - zedoraps
 prs:

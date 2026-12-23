@@ -1,6 +1,6 @@
 ---
 title: PAN-OS receipt times and syslog facilities in OCSF 1.10
-type: breaking
+type: change
 authors:
   - zedoraps
 prs:
