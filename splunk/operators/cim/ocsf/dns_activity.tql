@@ -1,5 +1,5 @@
 ---
-description: OCSF DNS Activity (4003) → Splunk CIM Network Resolution DNS
+description: OCSF DNS Activity (4003) and DNS Zone Transfer Activity (4015) → Splunk CIM Network Resolution DNS
 args:
   named:
     - name: event
@@ -7,7 +7,7 @@ args:
       type: field
 ---
 
-assert $event.ocsf.class_uid == 4003
+assert $event.ocsf.class_uid in [4003, 4015]
 
 $event.cim = {}
 
@@ -25,6 +25,18 @@ $event.cim.response_time = ($event.ocsf.response_time? - $event.ocsf.query_time?
 
 // --- CIM: primary DNS attributes --------------
 
+if $event.ocsf.class_uid == 4015 {
+  // For a response or summary the delivered type can differ from the query.
+  $event.ocsf.query = {
+    hostname: $event.ocsf.dns_zone?,
+    opcode_id: 4 if $event.ocsf.activity_id == 3 else 0,
+  }
+  if $event.ocsf.activity_id == 1 {
+    $event.ocsf.query.type = "AXFR" if $event.ocsf.transfer_type_id? == 1 else
+                             "IXFR" if $event.ocsf.transfer_type_id? == 2 else null
+  }
+  $event.ocsf.answers = $event.ocsf.records?
+}
 $event.cim.query = $event.ocsf.query?.hostname?
 $event.cim.query_count = 1 if $event.ocsf.query? != null else 0
 $event.cim.query_type = $event.ocsf.query?.opcode?
@@ -47,7 +59,7 @@ match $event.ocsf.query?.opcode_id? {
   _ => {}
 }
 $event.cim.record_type = $event.ocsf.query?.type?
-$event.cim.transaction_id = $event.ocsf.query?.packet_uid? else $event.ocsf.answers?[0]?.packet_uid?
+$event.cim.transaction_id = $event.ocsf.transaction_id? else $event.ocsf.query?.packet_uid? else $event.ocsf.answers?[0]?.packet_uid?
 
 $event.cim.answer = [...$event.ocsf.answers?.map(a => a.rdata)]
 $event.cim.answer_count = $event.cim.answer.length()

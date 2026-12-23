@@ -1,7 +1,7 @@
 # OpenAI
 
 Normalize security-relevant Codex OpenTelemetry logs, spans, and selected metrics
-to OCSF 1.9.0. Service names beginning with `codex` identify supported clients,
+to OCSF 1.10.0. Service names beginning with `codex` identify supported clients,
 including `codex_cli_rs`, `codex_exec`, and `codex-app-server`.
 
 ## Normalize telemetry
@@ -39,6 +39,7 @@ The mapping preserves these identifiers when the source supplies them:
 | --- | --- |
 | Source event name | `metadata.event_code` |
 | Session ID | `actor.session.uid`; also `ai_agent.instance_uid` where the AI Operation profile applies |
+| Tool on an AI Operation | `ai_capability.name` and `ai_capability.transaction_uid` identify the tool and its invocation. Permission decisions populate `ai_status.permission_result_id`. |
 | Tool-call ID | Unchanged `process.uid` for shell lifecycle, `api.request.uid` for remote calls, otherwise `unmapped.tool_use_id` |
 | Trace ID | `trace.uid` on branches using the Trace profile, otherwise `unmapped.trace_id` |
 | Log's enclosing span ID | `unmapped.span_id`, even when the log has `trace.uid` |
@@ -101,7 +102,7 @@ An activity labeled Other has `activity_id=99` and the displayed label in
 | Remote tool decision | API Activity, 6003 | Other: Authorize |
 | MCP or web tool result | API Activity, 6003 | Other: Invoke |
 | MCP hook span with hook server and tool | API Activity, 6003 | Other: Invoke |
-| MCP tool discovery, list_tools_for_server | API Activity, 6003 | Read |
+| MCP tool and resource listing | API Activity, 6003 | List |
 | Configured plugin/application posture observations | API Activity, 6003 | Read |
 | Model request or websocket setup | API Activity, 6003 | Create |
 | User prompt / completed response / turn span | API Activity, 6003 | Other: Prompt / Respond / Turn |

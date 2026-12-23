@@ -1,5 +1,5 @@
 ---
-description: Splunk CIM Change Account Management → OCSF Account Change (3001)
+description: Splunk CIM Change Account Management → OCSF User Management (3007)
 args:
   named:
     - name: event
@@ -10,65 +10,29 @@ args:
 
 // --- OCSF: classification attributes ----------
 
-// CIM reports created, deleted, locked-out, and unlocked accounts, and every
-// other change as modified, which can be any other OCSF activity, such as an
-// enabled account or a new password, and so maps to Other. The OCSF activity
-// names of earlier releases of this package map back as well.
-match $event.cim.action? {
-  "created" => {
-    $event.ocsf.activity_id = 1
-  }
-  "deleted" => {
-    $event.ocsf.activity_id = 6
-  }
-  "lockout" => {
-    $event.ocsf.activity_id = 9
-  }
-  "unlocked" => {
-    $event.ocsf.activity_id = 12
-  }
-  "create" => {
-    $event.ocsf.activity_id = 1
-  }
-  "enable" => {
-    $event.ocsf.activity_id = 2
-  }
-  "password_change" => {
-    $event.ocsf.activity_id = 3
-  }
-  "password_reset" => {
-    $event.ocsf.activity_id = 4
-  }
-  "disable" => {
-    $event.ocsf.activity_id = 5
-  }
-  "delete" => {
-    $event.ocsf.activity_id = 6
-  }
-  "attach_policy" => {
-    $event.ocsf.activity_id = 7
-  }
-  "detach_policy" => {
-    $event.ocsf.activity_id = 8
-  }
-  "lock" => {
-    $event.ocsf.activity_id = 9
-  }
-  "mfa_factor_enable" => {
-    $event.ocsf.activity_id = 10
-  }
-  "mfa_factor_disable" => {
-    $event.ocsf.activity_id = 11
-  }
-  "unlock" => {
-    $event.ocsf.activity_id = 12
-  }
-  _ => {
-    $event.ocsf.activity_id = 99
-  }
+// Accept CIM actions and the action names from older package versions.
+let $activities = {
+  created: 1,
+  create: 1,
+  modified: 2,
+  deleted: 3,
+  delete: 3,
+  enable: 4,
+  disable: 5,
+  lockout: 6,
+  lock: 6,
+  unlocked: 7,
+  unlock: 7,
+  password_change: 8,
+  password_reset: 9,
+  attach_policy: 10,
+  detach_policy: 11,
+  mfa_factor_enable: 12,
+  mfa_factor_disable: 13,
 }
+$event.ocsf.activity_id = $activities[$event.cim.action?]? else 99
 $event.ocsf.category_uid = 3
-$event.ocsf.class_uid = 3001
+$event.ocsf.class_uid = 3007
 splunk::ocsf::cim::helpers::common event=$event
 splunk::ocsf::cim::helpers::status event=$event
 
@@ -114,11 +78,6 @@ if type_kind($event.cim.object?) == "list" and $event.cim.object.length() > 1 {
   $event.ocsf.user.type = $event.ocsf.user.type[0]? if type_kind($event.ocsf.user.type) == "list" else $event.ocsf.user.type
   $event.ocsf.user.uid = $event.ocsf.user.uid[0]? if type_kind($event.ocsf.user.uid) == "list" else $event.ocsf.user.uid
 }
-$event.ocsf.user_result = {
-  name: $event.ocsf.user.name?,
-  type: $event.ocsf.user.type?,
-  uid: $event.ocsf.user.uid?,
-}
 $event.ocsf.actor = {
   user: {
     name: move $event.cim.src_user_name?,
@@ -152,5 +111,5 @@ if $event.cim.vendor_account? != null or $event.cim.vendor_region? != null {
 
 // --- Finalize ---------------------------------
 
-@name = "ocsf.account_change"
+@name = "ocsf.user_management"
 $event = {...$event.ocsf, unmapped: {...drop_null_fields($event.cim), ...$event._failed}}
