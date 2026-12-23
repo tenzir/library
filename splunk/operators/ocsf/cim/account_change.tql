@@ -74,23 +74,46 @@ splunk::ocsf::cim::helpers::status event=$event
 
 // --- OCSF: account attributes -----------------
 
-// A group membership change lists its members, and names the group only in
-// `object_attrs`. It maps back as an Account Change of its first member, and
-// the group stays in unmapped.
-$event.ocsf.user = {
-  name: move $event.cim.user_name?,
-  type: move $event.cim.user_type?,
-  uid: move $event.cim.object_id?,
+// A membership change projects its first member. CIM omits missing
+// names, IDs and types independently. Keep the original lists in
+// unmapped and only index lists that cover every member.
+if type_kind($event.cim.object?) == "list" and $event.cim.object.length() > 1 {
+  $event.member_count = $event.cim.object.length()
+  $event.ocsf.user = {
+    name: $event.cim.object[0]?,
+    type: $event.cim.object_category?,
+  }
+  if type_kind($event.cim.object_id?) == "list" {
+    if $event.cim.object_id.length() == $event.member_count {
+      $event.ocsf.user.uid = $event.cim.object_id[0]?
+    }
+    // A member without a name appears under its ID in object.
+    if $event.cim.object[0] == $event.cim.object_id[0]? and
+       ($event.cim.user_name? == null or (type_kind($event.cim.user_name?) == "list" and
+        $event.cim.object[0] not in $event.cim.user_name)) {
+      $event.ocsf.user.uid = move $event.ocsf.user.name
+    }
+  }
+  if type_kind($event.cim.user_type?) == "list" and $event.cim.user_type.length() == $event.member_count {
+    $event.ocsf.user.type = $event.cim.user_type[0]?
+  }
+  drop $event.member_count
+} else {
+  $event.ocsf.user = {
+    name: move $event.cim.user_name?,
+    type: move $event.cim.user_type?,
+    uid: move $event.cim.object_id?,
+  }
+  if $event.ocsf.user.name == null {
+    $event.ocsf.user.name = move $event.cim.object?
+  }
+  if $event.ocsf.user.type == null {
+    $event.ocsf.user.type = move $event.cim.object_category?
+  }
+  $event.ocsf.user.name = $event.ocsf.user.name[0]? if type_kind($event.ocsf.user.name) == "list" else $event.ocsf.user.name
+  $event.ocsf.user.type = $event.ocsf.user.type[0]? if type_kind($event.ocsf.user.type) == "list" else $event.ocsf.user.type
+  $event.ocsf.user.uid = $event.ocsf.user.uid[0]? if type_kind($event.ocsf.user.uid) == "list" else $event.ocsf.user.uid
 }
-if $event.ocsf.user.name == null {
-  $event.ocsf.user.name = move $event.cim.object?
-}
-if $event.ocsf.user.type == null {
-  $event.ocsf.user.type = move $event.cim.object_category?
-}
-$event.ocsf.user.name = $event.ocsf.user.name[0]? if type_kind($event.ocsf.user.name) == "list" else $event.ocsf.user.name
-$event.ocsf.user.type = $event.ocsf.user.type[0]? if type_kind($event.ocsf.user.type) == "list" else $event.ocsf.user.type
-$event.ocsf.user.uid = $event.ocsf.user.uid[0]? if type_kind($event.ocsf.user.uid) == "list" else $event.ocsf.user.uid
 $event.ocsf.user_result = {
   name: $event.ocsf.user.name?,
   type: $event.ocsf.user.type?,
@@ -105,8 +128,8 @@ $event.ocsf.actor = {
 if $event.ocsf.actor.user.name == null {
   $event.ocsf.actor.user.name = move $event.cim.src_user?
 }
-$event.ocsf.src_endpoint = {
-  hostname: move $event.cim.src?,
+if $event.cim.src? != null {
+  $event.ocsf.src_endpoint.hostname = move $event.cim.src
 }
 if $event.cim.dvc? != null {
   $event.ocsf.metadata.profiles = [...$event.ocsf.metadata.profiles?, "host"]
