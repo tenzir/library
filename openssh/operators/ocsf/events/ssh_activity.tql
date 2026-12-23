@@ -11,9 +11,11 @@ args:
 let $activity_ids = {
   open: 1,
   close: 2,
+  reset: 3,
   fail: 4,
   refuse: 5,
 }
+let $forward_templates = ["forward_denied", "forward_failed"]
 @name = "ocsf.ssh_activity"
 $ocsf.category_uid = 4
 $ocsf.class_uid = 4007
@@ -62,10 +64,16 @@ if $openssh.source?.ip? != null {
 if $openssh.source?.port? != null {
   $ocsf.src_endpoint.port = move $openssh.source.port?
 }
-// A denied forward request names the target that sshd would have connected
-// to, not sshd itself, and states no traffic direction.
-if $openssh.template != "forward_denied" {
+// A caller's event can name the remote host instead of its address.
+if $openssh.source_hostname? != null {
+  $ocsf.src_endpoint.hostname = move $openssh.source_hostname
+}
+// A denied or failed forward request names the target that sshd would have
+// connected to, not sshd itself, and states no traffic direction.
+if $openssh.template not in $forward_templates {
   $ocsf.dst_endpoint.hostname = move $openssh.hostname?
+} else if $openssh.destination_hostname? != null {
+  $ocsf.dst_endpoint.hostname = move $openssh.destination_hostname
 }
 if $openssh.destination?.ip? != null {
   $ocsf.dst_endpoint.ip = move $openssh.destination.ip?
@@ -75,7 +83,7 @@ if $openssh.destination?.port? != null {
 }
 $ocsf.connection_info.protocol_name = "tcp"
 $ocsf.connection_info.protocol_num = 6
-if $openssh.template != "forward_denied" {
+if $openssh.template not in $forward_templates {
   $ocsf.connection_info.direction_id = 1
 } else {
   $ocsf.connection_info.direction_id = 0
