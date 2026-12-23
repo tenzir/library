@@ -1,5 +1,5 @@
 ---
-description: Splunk CIM Network Resolution DNS → OCSF DNS Activity (4003)
+description: Splunk CIM Network Resolution DNS → OCSF DNS Activity (4003) or DNS Zone Transfer Activity (4015)
 args:
   named:
     - name: event
@@ -94,6 +94,28 @@ match $event.ocsf.opcode {
   _ => {
     $event.ocsf.opcode_id = 99 if $event.ocsf.opcode? != null
   }
+}
+
+// A reply can carry the requested record type even when a different
+// transfer was delivered. Our CIM exporter also carries the OCSF type name.
+if $event.ocsf.query.type?.to_upper() in ["AXFR", "IXFR"] or
+   $event.ocsf.opcode?.to_upper() == "NOTIFY" or
+   $event.cim.name? in ["DNS Zone Transfer Activity: Transfer Response", "DNS Zone Transfer Activity: Transfer"] {
+  $event.ocsf.class_uid = 4015
+  if $event.ocsf.opcode?.to_upper() == "NOTIFY" {
+    $event.ocsf.activity_id = 3
+  } else if $event.cim.name? == "DNS Zone Transfer Activity: Transfer Response" {
+    $event.ocsf.activity_id = 2
+  } else if $event.ocsf.activity_id == 6 or $event.cim.name? == "DNS Zone Transfer Activity: Transfer" {
+    $event.ocsf.activity_id = 4
+  } else if $event.ocsf.activity_id == 1 {
+    $event.ocsf.transfer_type_id = 1 if $event.ocsf.query.type?.to_upper() == "AXFR" else 2
+  }
+  // AXFR and IXFR describe the question, not the individual answer records.
+  if $event.ocsf.activity_id != 1 {
+    $event.cim.record_type = $event.ocsf.query.type
+  }
+  drop $event.ocsf.query.type
 }
 
 if $event.cim.answer? != null and $event.cim.ttl? != null {
@@ -247,5 +269,15 @@ if $event.cim.dest_ip? != null or $event.cim.dest? != null {
 
 // --- Finalize ---------------------------------
 
-@name = "ocsf.dns_activity"
+if $event.ocsf.class_uid == 4015 {
+  @name = "ocsf.dns_zone_transfer_activity"
+  $event.ocsf.type_uid = $event.ocsf.class_uid * 100 + $event.ocsf.activity_id
+  $event.ocsf.dns_zone = move $event.ocsf.query.hostname
+  $event.ocsf.records = move $event.ocsf.answers?
+  $event.ocsf.start_time = move $event.ocsf.query_time
+  $event.ocsf.end_time = move $event.ocsf.response_time
+  drop $event.ocsf.query, $event.ocsf.opcode, $event.ocsf.opcode_id
+} else {
+  @name = "ocsf.dns_activity"
+}
 $event = {...$event.ocsf, unmapped: {...drop_null_fields($event.cim), ...$event._failed}}
