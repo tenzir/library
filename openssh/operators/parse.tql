@@ -68,7 +68,7 @@ let $user_child = r"(?<verbose_action>User child is on pid) %{POSINT:child_proce
 let $session_start = r"(?<verbose_action>Starting session): (?<session_type>shell|command|subsystem)(?: '(?<subsystem>[^']+)')?(?: on (?<terminal>[^ ]+))? for %{NOTSPACE:user} from %{IP:source_ip} port %{POSINT:source_port:int} id (?<session_id>[0-9]+)"
 let $session_close = r"(?<verbose_action>Close session): user %{NOTSPACE:user} from %{IP:source_ip} port %{POSINT:source_port:int} id (?<session_id>[0-9]+)"
 let $no_identification = r"(?<network_action>Did not receive identification string) from %{IP:source_ip}(?: port %{POSINT:source_port:int})?"
-let $kex_diagnostic = r"(?:(?:error: )?(?<network_action>kex_exchange_identification): (?<network_reason>Connection closed by remote host|client sent invalid protocol identifier .+?)|(?:error: )?(?<network_reason>(?<network_action>Bad remote protocol version identification): '.*'))(?: \[(?<phase>preauth)\])?"
+let $kex_diagnostic = r"(?:(?:error: )?(?<network_action>kex_exchange_identification): (?:read: (?<network_reason>.+?)|(?<network_reason>Connection closed by remote host|client sent invalid protocol identifier .+?|banner line (?:contains invalid characters|too long)))|(?:error: )?(?<network_reason>(?<network_action>Bad remote protocol version identification): '.*'))(?: \[(?<phase>preauth)\])?"
 let $too_many_auth = r"(?:(?<verb>Disconnecting authenticating user) %{NOTSPACE:user} %{IP:source_ip} port %{POSINT:source_port:int}|(?<verb>Disconnecting)): (?<auth_failure_reason>Too many authentication failures)(?: for %{NOTSPACE:user})?(?: \[(?<phase>preauth)\])?"
 let $forward_denied = r"(?:(?<ssh_action>Received request)(?: from %{IP:source_ip} port %{POSINT:source_port:int})? to connect to host (?:%{IP:destination_ip}|(?<destination_hostname>[^ ,]+)) port %{POSINT:destination_port:int}, but the request was denied\.|(?<ssh_action>refused local port forward): originator %{IP:source_ip} port %{POSINT:source_port:int}, target (?:%{IP:destination_ip}|(?<destination_hostname>[^ ,]+)) port %{POSINT:destination_port:int})"
 // The reasons are OpenSSH's fixed texts for the algorithm kinds that client and
@@ -342,7 +342,7 @@ $openssh.activity = (
     else "fail" if $openssh.ssh_action in ["banner exchange", "Unable to negotiate", "connect_to"]
     else "close" if $openssh.ssh_action in ["Transferred", "Closing connection"]
     else "open") if $openssh.ssh_action != null
-  else ("reset" if $openssh.network_action in ["Read error", "Write failed"] and $openssh.network_reason?.search("reset")
+  else ("reset" if $openssh.network_action in ["Read error", "Write failed", "kex_exchange_identification"] and $openssh.network_reason?.search("reset")
     else "refuse" if $openssh.network_action == "drop connection"
     else "close" if $openssh.network_action == "kex_exchange_identification"
       and $openssh.network_reason == "Connection closed by remote host"
