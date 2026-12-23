@@ -3,6 +3,8 @@ title: More Windows Security and PowerShell events in OCSF
 type: feature
 authors:
   - tobim
+prs:
+  - 311
 created: 2026-12-23T16:09:05.605304Z
 ---
 
