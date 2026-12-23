@@ -450,10 +450,31 @@ match $event.ocsf.class_uid {
       "257": "CAA",
     }
     $event.ocsf.query.type = $event.udm.network?.dns?.questions?[0]?.type?
-    if type_kind($event.ocsf.query.type) == "int" {
+    if type_kind($event.ocsf.query.type) in ["int", "uint"] {
       $event.ocsf.query.type = $rr_types[$event.ocsf.query.type.string()]? else f"TYPE{$event.ocsf.query.type}"
     }
-    $event.ocsf.rcode_id = $event.udm.network?.dns?.responseCode?
+    if $event.udm.network?.dns?.opcode? == 4 or $event.ocsf.query.type in ["AXFR", "IXFR"] {
+      @name = "ocsf.dns_zone_transfer_activity"
+      $event.ocsf.class_uid = 4015
+      $event.ocsf.dns_zone = move $event.ocsf.query.hostname
+      // The question identifies the requested transfer, not the result.
+      if $event.udm.network?.dns?.opcode? == 4 {
+        $event.ocsf.activity_id = 3
+      } else if $event.udm.network?.dns?.response? == false {
+        $event.ocsf.activity_id = 1
+        $event.ocsf.transfer_type_id = 1 if $event.ocsf.query.type == "AXFR" else 2
+      } else if $event.udm.network?.dns?.response? == true {
+        $event.ocsf.activity_id = 2
+      } else {
+        $event.ocsf.activity_id = 4
+      }
+      $event.ocsf.type_uid = $event.ocsf.class_uid * 100 + $event.ocsf.activity_id
+      drop $event.ocsf.query
+      if $event.ocsf.connection_info? != null {
+        $event.ocsf.connection_info.direction_id = 0
+      }
+    }
+    $event.ocsf.rcode_id = $event.udm.network?.dns?.responseCode? if $event.ocsf.activity_id != 1
     $event.ocsf.status_id = 0
     if $event.ocsf.rcode_id != null {
       $event.ocsf.status_id = 1 if $event.ocsf.rcode_id == 0 else 2
@@ -539,7 +560,7 @@ if $event.ocsf.category_uid != 2 and $event._security_action != null {
 }
 drop $event._security_action
 // UDM states the direction of a connection relative to the observer.
-if $event.ocsf.class_uid in [4001, 4002, 4003, 4004, 4008] and $event.udm.network?.direction? != null {
+if $event.ocsf.class_uid in [4001, 4002, 4003, 4004, 4008, 4015] and $event.udm.network?.direction? != null {
   match $event.udm.network.direction {
     "INBOUND" => {
       $event.ocsf.connection_info.direction_id = 1
@@ -679,11 +700,17 @@ if $event.ocsf.class_uid != 0 {
       drop $event.rest.network.http.method?, $event.rest.network.http.userAgent?,
         $event.rest.network.http.responseCode?, $event.rest.target.url?
     }
-    4003 => {
-      drop $event.rest.network.dns.id?, $event.rest.network.dns.responseCode?
+    4003 | 4015 => {
+      drop $event.rest.network.dns.id?
+      if $event.ocsf.activity_id != 1 {
+        drop $event.rest.network.dns.responseCode?
+      }
       if $event.udm.network?.dns?.questions?.length() == 1 {
         $event._question = $event.udm.network.dns.questions[0]
-        drop $event._question.name?, $event._question.type?
+        drop $event._question.name?
+        if $event.ocsf.class_uid == 4003 or $event.ocsf.activity_id == 1 {
+          drop $event._question.type?
+        }
         $event.rest.network.dns.questions = [$event._question] if $event._question != {} else null
         drop $event._question
       }
