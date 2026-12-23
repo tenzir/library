@@ -14,3 +14,6 @@ OSINT enrichment now checks both DNS classes. Detection findings use OCSF `1.10.
 |---|---|---|
 | Ordinary DNS | `4003` | `query.hostname` |
 | Zone transfer | `4015` | `dns_zone` |
+
+The Okta quarantine example checks `group.name` on group events. It no longer
+requires `user.name` for group memberships, which now carry a `users` list.
