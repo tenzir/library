@@ -1,0 +1,28 @@
+---
+name: Encrypt additional fields in OCSF events
+description: |
+  Encrypts users and IP addresses in OCSF events, and also two fields in
+  `unmapped`, which `tenzir::ocsf::encrypt` leaves as they are. Replace
+  `unmapped.login` and `unmapped.client_ip` with the fields of your source. Use
+  the "Decrypt additional fields in OCSF events" example to restore the values.
+---
+
+let $ip_key = "ocsf-ips".hmac(secret("ocsf-key")).slice(end=32)
+
+subscribe "ocsf"
+tenzir::ocsf::encrypt key=secret("ocsf-key"), ip_key=$ip_key
+
+// These are the functions and the format of the operator, so equal values stay
+// equal across all fields. The operator doesn't know these values, so replace
+// them in the original event too. Do the same for `message` if it repeats them.
+if unmapped?.login? != null {
+  _encrypted = f"enc:{unmapped.login.encrypt_aes_siv(key=secret("ocsf-key")).encode_hex()}"
+  if raw_data? != null { raw_data = raw_data.replace(unmapped.login, _encrypted) }
+  unmapped.login = move _encrypted
+}
+if unmapped?.client_ip? != null {
+  _encrypted = string(unmapped.client_ip).ip().encrypt_cryptopan(seed=$ip_key)
+  if raw_data? != null { raw_data = raw_data.replace(string(unmapped.client_ip), string(_encrypted)) }
+  unmapped.client_ip = move _encrypted
+}
+publish "ocsf-encrypted"

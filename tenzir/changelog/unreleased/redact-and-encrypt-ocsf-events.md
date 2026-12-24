@@ -25,4 +25,4 @@ If authorized people must recover the values later, use `tenzir::ocsf::encrypt` 
 
 Text fields such as `file.path`, `process.cmd_line`, `finding_info.title`, and `url.url_string` keep their content except for the sensitive values that they repeat from other fields, so `/home/alice/a.txt` becomes `/home/<user>/a.txt`. Resources that are named after an email address are redacted too.
 
-Redaction is best effort. Values in rarely used or deeply nested fields stay visible, and so does everything in `unmapped`. The operators change texts only where they repeat a value from a structured field. Check your own events before you rely on the result, and drop `unmapped` if it can hold sensitive data.
+Redaction is best effort. Values in rarely used or deeply nested fields stay visible, and so does everything in `unmapped`. The operators change texts only where they repeat a value from a structured field. Check your own events before you rely on the result, and drop `unmapped` if it can hold sensitive data. The package includes examples that redact, encrypt, and decrypt additional fields, such as a login in `unmapped`.
