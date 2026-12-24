@@ -21,7 +21,7 @@ An event with `user.email_addr: "alice@example.com"` and the message `Login by a
 
 To redact only one kind of value, call `tenzir::ocsf::redact::users`, `::ips`, `::hosts`, or `::urls`. The last two run only when you call them.
 
-If authorized people must recover the values later, use `tenzir::ocsf::encrypt` and `tenzir::ocsf::decrypt` with your own keys instead. They offer the same four operators for one kind of value.
+If authorized people must recover the values later, use `tenzir::ocsf::encrypt` and `tenzir::ocsf::decrypt` with your own keys instead. They offer the same four operators for one kind of value. The package includes examples that need only one secret: they either derive the key for IP addresses from it or store that key encrypted with it.
 
 Text fields such as `file.path`, `process.cmd_line`, `finding_info.title`, and `url.url_string` keep their content except for the sensitive values that they repeat from other fields, so `/home/alice/a.txt` becomes `/home/<user>/a.txt`. Resources that are named after an email address are redacted too.
 
