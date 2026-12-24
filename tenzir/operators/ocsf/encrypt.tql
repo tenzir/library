@@ -1,0 +1,34 @@
+---
+description: |
+  Encrypts users and IP addresses in OCSF events.
+
+  This is best effort. It covers the common OCSF objects, up to a parent process
+  and one level of objects in lists. Texts such as `message` and `raw_data`
+  change only where they repeat a value that a covered field holds. Everything
+  else stays visible without a warning, including all of `unmapped`.
+
+  Host names, MAC addresses, and URLs stay visible too. Call
+  `tenzir::ocsf::encrypt::hosts` and `tenzir::ocsf::encrypt::urls` for them.
+
+  To cover another field, such as one in `unmapped`, change it yourself after
+  this operator. See the example "Encrypt additional fields in OCSF events".
+args:
+  named:
+    - name: key
+      type: secret
+      description: AES-SIV key of 32, 48, or 64 bytes for users.
+    - name: ip_key
+      type: secret
+      description: 32-byte Crypto-PAn key for IP addresses.
+---
+
+tenzir::ocsf::internal::collect kinds=["user", "ip"]
+_protect.map = [
+  ..._protect.values.where(v => v.kind == "user").map(v => {key: v.value, value:
+    f"enc:{v.value.encrypt_aes_siv(key=$key).encode_hex()}"
+  }),
+  ..._protect.values.where(v => v.kind == "ip").map(v => {key: v.value, value:
+    v.value.ip().encrypt_cryptopan(seed=$ip_key) if v.value.match_regex(tenzir::$ip_pattern) else "<ip>"
+  }),
+]
+tenzir::ocsf::internal::apply

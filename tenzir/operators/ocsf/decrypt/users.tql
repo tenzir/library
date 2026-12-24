@@ -1,0 +1,24 @@
+---
+description: |
+  Decrypts names, email addresses, phone numbers, and IDs of users in OCSF events.
+
+  This is best effort. It covers the common OCSF objects, up to a parent process
+  and one level of objects in lists. Texts such as `message` and `raw_data`
+  change only where they repeat a value that a covered field holds. Everything
+  else stays as it is, including all of `unmapped`.
+
+  To cover another field, such as one in `unmapped`, change it yourself after
+  this operator. See the example "Decrypt additional fields in OCSF events".
+args:
+  named:
+    - name: key
+      type: secret
+      description: AES-SIV key of 32, 48, or 64 bytes.
+---
+
+tenzir::ocsf::internal::collect kinds=["user"]
+_protect.map = _protect.values.map(v => {key: v.value, value:
+  v.value.slice(begin=4).decode_hex().decrypt_aes_siv(key=$key).string().otherwise(v.value)
+    if v.value.starts_with("enc:") else v.value
+})
+tenzir::ocsf::internal::apply
