@@ -1,0 +1,41 @@
+---
+description: Replaces the values in a list of OCSF objects, if `collect` found them.
+args:
+  positional:
+    - name: list
+      type: field
+      description: The list.
+---
+
+// An operator can't run on the items of a list, so this spells out the levels
+// down to `evidences[].actor.process.user.name`. Deeper values stay visible.
+$list = $list.map(item =>
+  item.entries().map(a => {key: a.key, value:
+    a.value.entries().map(b => {key: b.key, value:
+      b.value.entries().map(c => {key: c.key, value:
+        c.value.entries().map(d => {key: d.key, value:
+          _protect.map.where(p => p.key == string(d.value) and p.string == (d.value.type_kind() == "string"))[0]?.value?
+            else d.value
+        }).collect_record() if c.value.type_kind() == "record"
+        else c.value.map(v =>
+          _protect.map.where(p => p.key == string(v) and p.string == (v.type_kind() == "string"))[0]?.value?
+            else v
+        ) if c.value.type_kind() == "list"
+        else _protect.map.where(p => p.key == string(c.value) and p.string == (c.value.type_kind() == "string"))[0]?.value?
+          else c.value
+      }).collect_record() if b.value.type_kind() == "record"
+      else b.value.map(v =>
+        _protect.map.where(p => p.key == string(v) and p.string == (v.type_kind() == "string"))[0]?.value?
+          else v
+      ) if b.value.type_kind() == "list"
+      else _protect.map.where(p => p.key == string(b.value) and p.string == (b.value.type_kind() == "string"))[0]?.value?
+        else b.value
+    }).collect_record() if a.value.type_kind() == "record"
+    else a.value.map(v =>
+      _protect.map.where(p => p.key == string(v) and p.string == (v.type_kind() == "string"))[0]?.value?
+        else v
+    ) if a.value.type_kind() == "list"
+    else _protect.map.where(p => p.key == string(a.value) and p.string == (a.value.type_kind() == "string"))[0]?.value?
+      else a.value
+  }).collect_record() if item.type_kind() == "record" else item
+) if $list.type_kind() == "list" else $list

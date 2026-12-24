@@ -1,0 +1,23 @@
+---
+description: Decrypts users and IP addresses in OCSF events.
+args:
+  named:
+    - name: key
+      type: secret
+      description: AES-SIV key of 32, 48, or 64 bytes for users.
+    - name: ip_key
+      type: secret
+      description: 32-byte Crypto-PAn key for IP addresses.
+---
+
+tenzir::ocsf::internal::collect kinds=["user", "ip"]
+_protect.map = [
+  ..._protect.values.where(v => v.kind == "user").map(v => {key: v.value, value:
+    v.value.slice(begin=4).decode_hex().decrypt_aes_siv(key=$key).string().otherwise(v.value)
+      if v.value.starts_with("enc:") else v.value
+  }),
+  ..._protect.values.where(v => v.kind == "ip").map(v => {key: v.value, value:
+    v.value.ip().decrypt_cryptopan(seed=$ip_key) if v.value.match_regex(tenzir::$ip_pattern) else v.value
+  }),
+]
+tenzir::ocsf::internal::apply

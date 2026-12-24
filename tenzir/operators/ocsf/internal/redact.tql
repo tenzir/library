@@ -1,0 +1,45 @@
+---
+description: Redacts the given kinds of values in OCSF events.
+args:
+  named:
+    - name: kinds
+      description: "The kinds of values to redact: `user`, `ip`, `host`, and `url`."
+    - name: style
+      type: string
+      description: "How to replace values: `label`, `partial`, or `hash`."
+---
+
+// The `hash` style uses a random key, so equal values get equal tokens within
+// one pipeline run, and nobody can recompute the tokens later. The key has the
+// 32 bytes that Crypto-PAn needs.
+let $secret = uuid().replace("-", "")
+
+tenzir::ocsf::internal::collect kinds=$kinds
+_protect.values = _protect.values.map(v => {
+  key: v.value,
+  kind: v.kind if v.kind != "user"
+    else "email" if v.value.match_regex("@")
+    else "phone" if v.value.match_regex(r"^\+[0-9 ()./-]+$")
+    else "user",
+})
+match $style {
+  "hash" => {
+    _protect.map = _protect.values.map(v => {key: v.key, value:
+      v.key.ip().encrypt_cryptopan(seed=$secret) if v.kind == "ip" and v.key.match_regex(tenzir::$ip_pattern)
+      else f"<{v.kind}:{v.key.hmac($secret).slice(end=12)}>"
+    })
+  }
+  "partial" => {
+    _protect.map = _protect.values.map(v => {key: v.key, value:
+      v.key.replace_regex(r"^(.)[^@]*@(.)[^.]*(.*)$", r"\1****@\2****\3") if v.kind == "email"
+      else v.key.replace_regex(r"^(\d+\.\d+\.\d+)\.\d+$", r"\1.x").replace_regex(r"^([0-9a-fA-F]*:[0-9a-fA-F]*):.*$", r"\1:x") if v.kind == "ip"
+      else v.key.replace_regex(r"^(\w+://[^/?#]*).*$", r"\1/****") if v.kind == "url" and v.key.match_regex(r"^\w+://")
+      else "****" if v.kind == "url"
+      else v.key.replace_regex(r"^(.).*$", r"\1****")
+    })
+  }
+  _ => {
+    _protect.map = _protect.values.map(v => {key: v.key, value: f"<{v.kind}>"})
+  }
+}
+tenzir::ocsf::internal::apply
