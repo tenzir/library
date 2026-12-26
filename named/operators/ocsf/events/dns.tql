@@ -84,7 +84,7 @@ $ocsf = {
   app_protocol_name: "dns",
   severity_id: 0,
   metadata: {
-    version: "1.9.0",
+    version: "1.10.0",
     log_name: "named",
     log_provider: "BIND",
     log_source: "named",
@@ -215,4 +215,24 @@ match $ocsf.rcode_id? {
 // A query that a policy blocked failed, also when BIND logs no response code.
 if $ocsf.action_id? == 2 {
   $ocsf.status_id = 2
+}
+
+// Only the question carries the requested transfer type. In particular,
+// the primary can answer an IXFR request with a full transfer.
+if $ocsf.query.type?.to_upper() in ["AXFR", "IXFR"] {
+  @name = "ocsf.dns_zone_transfer_activity"
+  $ocsf.class_uid = 4015
+  $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
+  $ocsf.dns_zone = move $ocsf.query.hostname
+  if $ocsf.activity_id == 1 {
+    $ocsf.transfer_type_id = 1 if $ocsf.query.type.to_upper() == "AXFR" else 2
+    drop $ocsf.query.type
+  } else {
+    $event.query_type = move $ocsf.query.type
+  }
+  $event.query_class = move $ocsf.query.class
+  if $ocsf.answers? != null {
+    $ocsf.records = move $ocsf.answers
+  }
+  drop $ocsf.query, $ocsf.opcode_id, $ocsf.flag_ids, $ocsf.query_time, $ocsf.response_time?
 }

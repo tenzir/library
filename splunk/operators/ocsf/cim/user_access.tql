@@ -1,5 +1,5 @@
 ---
-description: Splunk CIM Change Account Management → OCSF User Access Management (3005)
+description: Splunk CIM Change Account Management → OCSF User Management (3007)
 args:
   named:
     - name: event
@@ -12,17 +12,17 @@ args:
 
 match $event.cim.action? {
   "assign_privileges" => {
-    $event.ocsf.activity_id = 1
+    $event.ocsf.activity_id = 14
   }
   "revoke_privileges" => {
-    $event.ocsf.activity_id = 2
+    $event.ocsf.activity_id = 15
   }
   _ => {
     $event.ocsf.activity_id = 99
   }
 }
 $event.ocsf.category_uid = 3
-$event.ocsf.class_uid = 3005
+$event.ocsf.class_uid = 3007
 splunk::ocsf::cim::helpers::common event=$event
 splunk::ocsf::cim::helpers::status event=$event
 
@@ -30,15 +30,18 @@ splunk::ocsf::cim::helpers::status event=$event
 
 $event.ocsf.user = {
   name: move $event.cim.user_name?,
+  uid: move $event.cim.user_id?,
   type: move $event.cim.user_type?,
 }
-if $event.ocsf.user.name == null {
+if $event.ocsf.user.name == null and $event.cim.user? != $event.ocsf.user.uid {
   $event.ocsf.user.name = move $event.cim.user?
 }
-$event.ocsf.resource = {
-  name: move $event.cim.object?,
-  type: move $event.cim.object_category?,
-  uid: move $event.cim.object_id?,
+if $event.cim.object? != null or $event.cim.object_id? != null {
+  $event.ocsf.resources = [{
+    name: move $event.cim.object?,
+    type: move $event.cim.object_category?,
+    uid: move $event.cim.object_id?,
+  }]
 }
 $event.ocsf.privileges = move $event.cim.object_attrs?
 $event.ocsf.actor = {
@@ -50,13 +53,14 @@ $event.ocsf.actor = {
 if $event.ocsf.actor.user.name == null {
   $event.ocsf.actor.user.name = move $event.cim.src_user?
 }
-$event.ocsf.src_endpoint = {
-  hostname: move $event.cim.src?,
+if $event.cim.src? != null {
+  $event.ocsf.src_endpoint.hostname = move $event.cim.src
 }
 if $event.cim.dvc? != null {
   $event.ocsf.metadata.profiles = [...$event.ocsf.metadata.profiles?, "host"]
   $event.ocsf.device = {
     hostname: move $event.cim.dvc,
+    type_id: 0,
   }
 }
 $event.ocsf.http_request = {
@@ -74,5 +78,5 @@ if $event.cim.vendor_account? != null or $event.cim.vendor_region? != null {
 
 // --- Finalize ---------------------------------
 
-@name = "ocsf.user_access"
+@name = "ocsf.user_management"
 $event = {...$event.ocsf, unmapped: {...drop_null_fields($event.cim), ...$event._failed}}

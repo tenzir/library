@@ -126,18 +126,36 @@ if $cloudflare.OriginSSLProtocol? not in [null, "none"] {
 // --- OCSF: security control profile -----------
 
 // `SecurityAction` is the action of the rule that terminated the request.
-// The `Security*` lists of all products that matched remain under `unmapped`.
+// Other matches describe individual rule evaluations.
 // OCSF accepts `firewall_rule` only with the Security Control profile.
 if $cloudflare.SecurityAction? not in [null, "unknown"] {
   cloudflare::ocsf::security_action $cloudflare.SecurityAction, $ocsf
   drop $cloudflare.SecurityAction
-  // The dashboard calls the description of a rule its name. The product that
-  // matched the rule sits at the same position in `SecuritySources` as the
-  // rule in `SecurityRuleIDs`.
   $ocsf.firewall_rule = {
-    type: zip($cloudflare.SecurityRuleIDs? else [], $cloudflare.SecuritySources? else [])
-      .where(x => x.left == $cloudflare.SecurityRuleID?)[0]?.right?,
     uid: move $cloudflare.SecurityRuleID?,
     name: move $cloudflare.SecurityRuleDescription?,
+  }
+  // The three lists are parallel. Preserve incomplete lists verbatim.
+  if $cloudflare.SecurityRuleIDs?.length() > 0 and
+     $cloudflare.SecurityRuleIDs?.length() == $cloudflare.SecuritySources?.length() {
+    $ocsf._matches = zip($cloudflare.SecurityRuleIDs, $cloudflare.SecuritySources)
+    $ocsf.firewall_rule.type = $ocsf._matches.where(rule => rule.left == $ocsf.firewall_rule.uid)[0]?.right?
+    if $cloudflare.SecurityRuleIDs.length() == $cloudflare.SecurityActions?.length() {
+      $ocsf.additional_firewall_rules = (
+        zip($ocsf._matches, move $cloudflare.SecurityActions)
+          .where(rule => rule.left.left != $ocsf.firewall_rule.uid)
+          .map(rule => {
+            uid: rule.left.left,
+            type: rule.left.right,
+            ...cloudflare::$security_actions[rule.right.to_lower()]?
+              else {action_id: 99, action: rule.right, disposition_id: 0},
+          })
+      )
+      if $ocsf.additional_firewall_rules.length() == 0 {
+        drop $ocsf.additional_firewall_rules
+      }
+      drop $cloudflare.SecurityRuleIDs, $cloudflare.SecuritySources
+    }
+    drop $ocsf._matches
   }
 }

@@ -1,5 +1,5 @@
 ---
-description: Maps OCSF 1.9.0 non-discovery events to Google SecOps UDM event records.
+description: Maps OCSF 1.10.0 non-discovery events to Google SecOps UDM event records.
 args:
   named:
     - name: event
@@ -36,6 +36,7 @@ let $default_event_types = {
   "3004": "USER_UNCATEGORIZED",
   "3005": "USER_CHANGE_PERMISSIONS",
   "3006": "GROUP_UNCATEGORIZED",
+  "3007": "USER_UNCATEGORIZED",
   "4001": "NETWORK_CONNECTION",
   "4002": "NETWORK_HTTP",
   "4003": "NETWORK_DNS",
@@ -50,6 +51,7 @@ let $default_event_types = {
   "4012": "EMAIL_TRANSACTION",
   "4013": "NETWORK_CONNECTION",
   "4014": "NETWORK_CONNECTION",
+  "4015": "NETWORK_DNS",
   "6001": "GENERIC_EVENT",
   "6002": "STATUS_UPDATE",
   "6003": "RESOURCE_READ",
@@ -68,7 +70,7 @@ let $default_event_types = {
 
 $event.udm.metadata = {
   eventTimestamp: $event.ocsf.time?,
-  collectedTimestamp: $event.ocsf.metadata?.logged_time? else $event.ocsf.time?,
+  collectedTimestamp: $event.ocsf.metadata?.received_time? else $event.ocsf.metadata?.logged_time? else $event.ocsf.time?,
   eventType: $default_event_types[$event.ocsf.class_uid?.string()]? else "GENERIC_EVENT",
   vendorName: $event.ocsf.metadata?.product?.vendor_name? else "OCSF",
   productName: $event.ocsf.metadata?.product?.name? else "OCSF",
@@ -143,6 +145,26 @@ match ($event.ocsf.class_uid? else 0) {
       }
       6 => {
         $event.udm.metadata.eventType = "USER_DELETION"
+      }
+      _ => {}
+    }
+  }
+  3007 => {
+    match ($event.ocsf.activity_id? else 0) {
+      1 => {
+        $event.udm.metadata.eventType = "USER_CREATION"
+      }
+      3 => {
+        $event.udm.metadata.eventType = "USER_DELETION"
+      }
+      8 | 9 => {
+        $event.udm.metadata.eventType = "USER_CHANGE_PASSWORD"
+      }
+      14 | 15 | 16 | 17 => {
+        $event.udm.metadata.eventType = "USER_CHANGE_PERMISSIONS"
+      }
+      99 if $event.ocsf.activity_name? == "USER_CHANGE_PERMISSIONS" => {
+        $event.udm.metadata.eventType = "USER_CHANGE_PERMISSIONS"
       }
       _ => {}
     }
@@ -237,6 +259,9 @@ if $event.udm.principal? == null and $event.ocsf.device? != null {
 if $event.ocsf.actor?.user? != null {
   $event.udm.principal.user.userid = $event.ocsf.actor.user.uid?
   $event.udm.principal.user.userDisplayName = $event.ocsf.actor.user.name?
+}
+if $event.ocsf.class_uid? == 3006 and $event.ocsf.users?[0]? != null {
+  $event.ocsf.user = $event.ocsf.users[0]
 }
 if $event.ocsf.user? != null {
   $event.udm.target.user.userid = $event.ocsf.user.uid?
@@ -371,8 +396,8 @@ match ($event.ocsf.class_uid? else 0) {
           else null
         ),
       })]
-      $event.udm.target.hostname = $event.ocsf.query.hostname
     }
+    $event.udm.network.dns.id = $event.ocsf.transaction_id?
     $event.udm.network.dns.responseCode = $event.ocsf.rcode_id?
   }
   4004 => {
@@ -388,6 +413,36 @@ match ($event.ocsf.class_uid? else 0) {
     $event.udm.network.email.to = $event.ocsf.email?.to? else $event.ocsf.to?
     if $event.ocsf.email?.subject? != null {
       $event.udm.network.email.subject = [$event.ocsf.email.subject]
+    }
+  }
+  4015 => {
+    // Responses and summaries can lack a question identifying the transfer.
+    $event.udm.metadata.productEventType = "DNS Zone Transfer Activity"
+    $event.udm.network.applicationProtocol = "DNS"
+    $event.udm.network.dns = {
+      id: $event.ocsf.transaction_id?,
+      opcode: 4 if $event.ocsf.activity_id == 3 else 0,
+      responseCode: $event.ocsf.rcode_id?,
+    }
+    if $event.ocsf.activity_id in [1, 2] {
+      $event.udm.network.dns.response = $event.ocsf.activity_id == 2
+    }
+    // Only the request establishes which type the client asked for.
+    // Keep the zone separate from the destination name server.
+    if $event.ocsf.activity_id == 1 and $event.ocsf.dns_zone? != null {
+      $event.udm.network.dns.questions = [drop_null_fields({
+        name: $event.ocsf.dns_zone,
+        type: 252 if $event.ocsf.transfer_type_id? == 1 else
+              251 if $event.ocsf.transfer_type_id? == 2 else null,
+      })]
+    } else {
+      $event.udm.additional.ocsf_dns_zone = $event.ocsf.dns_zone?
+    }
+    if $event.udm.network.dns.questions?[0]?.type? == null {
+      $event.udm.additional.ocsf_transfer_type_id = $event.ocsf.transfer_type_id?
+      if $event.ocsf.transfer_type_id? == 99 {
+        $event.udm.additional.ocsf_transfer_type = $event.ocsf.transfer_type?
+      }
     }
   }
   _ => {}

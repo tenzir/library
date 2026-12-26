@@ -23,7 +23,18 @@ if $event == null {
 } else {
   @name = "named.service"
   $event.category = "unknown"
-  if $source.match_regex($zone_message_pattern) {
+  // A completed inbound transfer reports the primary and the zone serial.
+  // A zone load by itself says nothing about replication.
+  if $event.message_body.match_regex(r"^transfer of '[^']+' from .+#[0-9]+: Transfer completed: ") {
+    $event.transfer = $event.message_body.parse_grok(
+      r"^transfer of '%{DATA:zone}/%{WORD:class}' from %{IP:peer}#%{INT:port}: Transfer completed: %{INT:messages} messages?, %{INT:records} records?, %{INT:bytes} bytes, %{NUMBER:seconds} secs? \([^)]*\)(?: \(serial %{INT:serial}\))?$",
+    )
+    if $event.transfer != null {
+      @name = "named.zone_transfer"
+      $event.category = "zone-transfer"
+      drop $event.message_body
+    }
+  } else if $source.match_regex($zone_message_pattern) {
     $event.category = "zone"
   } else if $source.match_regex($resolver_message_pattern) {
     $event.category = "resolver"

@@ -1,5 +1,5 @@
 ---
-description: Maps validated OCSF 1.9 events to Microsoft Sentinel ASIM.
+description: Maps validated OCSF 1.10 events to Microsoft Sentinel ASIM.
 args:
   named:
     - name: event
@@ -7,6 +7,12 @@ args:
       type: field
       default: this
 ---
+
+// A cast OCSF event can carry only activity_id. Account Change and
+// User Management use different IDs for the same action.
+if $event.class_uid in [3001, 3006, 3007] and $event.activity_name? == null and $event.metadata?.version? != null {
+  $event = ocsf_derive($event) else $event
+}
 
 match $event.class_uid {
   2003 => {
@@ -33,7 +39,7 @@ match $event.class_uid {
   3003 => {
     microsoft::asim::ocsf::authorize_session event=$event
   }
-  3001 => {
+  3001 | 3007 => {
     microsoft::asim::ocsf::account_change event=$event
   }
   3006 => {
@@ -51,7 +57,7 @@ match $event.class_uid {
   4002 => {
     microsoft::asim::ocsf::http_activity event=$event
   }
-  4003 => {
+  4003 | 4015 => {
     microsoft::asim::ocsf::dns_activity event=$event
   }
   4004 => {
