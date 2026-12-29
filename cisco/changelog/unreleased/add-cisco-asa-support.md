@@ -8,7 +8,7 @@ prs:
 created: 2026-06-18T00:00:00Z
 ---
 
-`cisco::asa::ocsf::normalize` turns Cisco Secure Firewall ASA syslog into OCSF 1.9, and `cisco::asa::parse` and `cisco::asa::ocsf::map` do it in stages:
+`cisco::asa::ocsf::normalize` turns Cisco Secure Firewall ASA syslog into OCSF 1.10, and `cisco::asa::parse` and `cisco::asa::ocsf::map` do it in stages:
 
 - Built, torn down, and reset connections, address translations, access-list and packet denies, module drops, and Botnet Traffic Filter hits → Network Activity (4001).
 - Device, AAA, cut-through proxy, and WebVPN logins and logouts → Authentication (3002).
