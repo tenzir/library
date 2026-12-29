@@ -21,6 +21,6 @@ cisco::ise::ocsf::normalize
 - Network access, guest, MDM, and device administration logins and logins to ISE → Authentication (3002); session authorization → Authorize Session (3003).
 - Commands on network devices, authorized or executed → Script Activity (1009).
 - RADIUS accounting → Network Activity (4001). The counters of a stop are in `traffic`, and those of an interim update in `cumulative_traffic`.
-- Configuration changes and registered devices → Entity Management (3004); passwords and guest accounts → User Management (3007).
+- Configuration changes and registered devices → Entity Management (3004); passwords, guest accounts, and automatically disabled accounts → User Management (3007).
 - Log deletion, processes, server reloads, and profiled endpoints → Event Log Activity (1008), Application Lifecycle (6002), Device Power State Activity (1011), and Device Inventory Info (5001).
 - Alarms, diagnostics, and other messages → Base Event.

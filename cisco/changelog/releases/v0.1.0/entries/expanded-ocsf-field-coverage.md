@@ -1,5 +1,5 @@
 ---
-title: Expanded OCSF 1.9 field coverage
+title: Organization ID in Umbrella OCSF events
 type: change
 authors:
   - mavam

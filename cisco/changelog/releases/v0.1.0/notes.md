@@ -2,9 +2,9 @@ The Cisco package adds Identity Services Engine (ISE) syslog with OCSF 1.10 mapp
 
 ## 💥 Breaking changes
 
-### OCSF 1.9 normalization contract
+### One operator for Umbrella DNS to OCSF
 
-Use `cisco::umbrella::ocsf::normalize` to normalize structured Cisco Umbrella DNS events to OCSF 1.9:
+Use `cisco::umbrella::ocsf::normalize` to normalize structured Cisco Umbrella DNS events to OCSF:
 
 ```tql
 cisco::umbrella::ocsf::normalize
@@ -44,7 +44,7 @@ cisco::ise::ocsf::normalize
 - Network access, guest, MDM, and device administration logins and logins to ISE → Authentication (3002); session authorization → Authorize Session (3003).
 - Commands on network devices, authorized or executed → Script Activity (1009).
 - RADIUS accounting → Network Activity (4001). The counters of a stop are in `traffic`, and those of an interim update in `cumulative_traffic`.
-- Configuration changes and registered devices → Entity Management (3004); passwords and guest accounts → User Management (3007).
+- Configuration changes and registered devices → Entity Management (3004); passwords, guest accounts, and automatically disabled accounts → User Management (3007).
 - Log deletion, processes, server reloads, and profiled endpoints → Event Log Activity (1008), Application Lifecycle (6002), Device Power State Activity (1011), and Device Inventory Info (5001).
 - Alarms, diagnostics, and other messages → Base Event.
 
@@ -52,7 +52,7 @@ cisco::ise::ocsf::normalize
 
 ## 🔧 Changes
 
-### Expanded OCSF 1.9 field coverage
+### Organization ID in Umbrella OCSF events
 
 Umbrella OCSF events now expose the organization ID as `metadata.tenant_uid`. Numeric DNS query-type aliases are consumed once the mnemonic is represented in the normalized query.
 
@@ -60,7 +60,7 @@ Umbrella OCSF events now expose the organization ID as `metadata.tenant_uid`. Nu
 
 ### OCSF 1.10 mappings for Cisco Umbrella
 
-**Version filters** — Include `1.10.0` alongside `1.9.0` in `metadata.version` when searching across the migration.
+Umbrella DNS events now use OCSF 1.10. Include both `1.9.0` and `1.10.0` in `metadata.version` when you search older and newer events together.
 
 *By @zedoraps in #307.*
 
