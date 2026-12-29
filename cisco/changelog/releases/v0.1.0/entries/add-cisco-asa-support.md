@@ -18,7 +18,7 @@ cisco::asa::ocsf::normalize
 ```
 
 - Connections, address translations, denied and dropped packets, and Botnet Traffic Filter hits → Network Activity (4001).
-- Logins and logouts on the device, through AAA, the cut-through proxy, and WebVPN → Authentication (3002).
+- Logins and logouts on the device and through AAA, the cut-through proxy, or WebVPN → Authentication (3002).
 - AnyConnect, IKEv2, and other VPN sessions → Tunnel Activity (4014).
 - Executed commands → Script Activity (1009).
 - Changes to local users → User Management (3007).

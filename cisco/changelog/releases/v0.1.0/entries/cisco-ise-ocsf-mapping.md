@@ -8,7 +8,7 @@ prs:
 created: 2026-06-18T00:00:00Z
 ---
 
-The `cisco` package reassembles and parses Cisco Identity Services Engine (ISE) syslog and maps it to OCSF 1.10:
+The `cisco` package now reassembles and parses Cisco Identity Services Engine (ISE) syslog and maps it to OCSF 1.10:
 
 ```tql
 accept_tcp "0.0.0.0:514" {
@@ -17,10 +17,11 @@ accept_tcp "0.0.0.0:514" {
 cisco::ise::ocsf::normalize
 ```
 
-- Segments join per ISE node and message ID within 5 seconds of the first one, configurable with `span`. Complete messages leave within about 0.1 seconds of their last segment. Incomplete ones follow as Base Events after two to three spans, or four when no more segments arrive.
 - Network access, guest, MDM, and device administration logins and logins to ISE → Authentication (3002); session authorization → Authorize Session (3003).
 - Commands on network devices, authorized or executed → Script Activity (1009).
 - RADIUS accounting → Network Activity (4001). The counters of a stop are in `traffic`, and those of an interim update in `cumulative_traffic`.
 - Configuration changes and registered devices → Entity Management (3004); passwords, guest accounts, and automatically disabled accounts → User Management (3007).
 - Log deletion, processes, server reloads, and profiled endpoints → Event Log Activity (1008), Application Lifecycle (6002), Device Power State Activity (1011), and Device Inventory Info (5001).
 - Alarms, diagnostics, and other messages → Base Event.
+
+ISE splits long messages into several syslog messages. The operator joins them by ISE node and message ID, and returns the event about 0.1 seconds after the last segment. Segments must arrive within 5 seconds of the first one, which you can change with `span`. If a segment is missing, you get a Base Event after two to three spans, or four when no more segments arrive.
