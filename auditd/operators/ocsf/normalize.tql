@@ -44,17 +44,27 @@ args:
         Records always take the time of their audit stamp.
       type: field
       default: null
+    - name: host
+      description: |
+        The host name or IP address of the sender, such as `peer.ip` for lines
+        from `accept_tcp`. It applies to records that name no host themselves
+        with `node=`, and keeps the events of different hosts apart.
+      type: field
+      default: null
 ---
 
 $into._line = $line
 $into._time = $time
+$into._host = string($host)
 auditd::parse $into._line, $into._audit
+// The records of one event group by their host, so it must be known before.
+$into._audit = {...$into._audit, node: $into._audit.node? else $into._host} if $into._audit != null else null
 auditd::assemble $into._line, $into._audit
 // Empty lines hold nothing to report.
 where $into._audit != null
 auditd::aggregate $into._audit
 // Lines that are not records pass `auditd::assemble` unchanged, with their
-// time next to them.
-$into._audit = {...$into._audit, time: $into._time?} if $into._audit != null and $into._audit.records? == null else $into._audit
+// time and host next to them.
+$into._audit = {...$into._audit, time: $into._time?, node: $into._host?} if $into._audit != null and $into._audit.records? == null else $into._audit
 auditd::ocsf::map $into._audit, $into._ocsf, log_provider=$log_provider
 $into = $into._ocsf

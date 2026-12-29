@@ -122,6 +122,16 @@ if $audit.raw_data? != null {
 }
 drop $audit.raw_data?
 
+// The node name is the host name or the IP address of the host, depending on
+// the `name_format` of the audit daemon.
+$audit.hostname = $audit.hostname? else $audit.node?
+if $audit.hostname != null and $audit.hostname.match_regex(r"^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$|:") {
+  $ocsf.device = {ip: ip(move $audit.hostname), type_id: 0}
+} else if $audit.hostname != null {
+  $ocsf.device = {hostname: move $audit.hostname, type_id: 0}
+}
+drop $audit.hostname?, $audit.node?
+
 if $audit.records? == null {
   // A line that is not a Linux Audit record keeps its text.
   @name = "ocsf.base_event"
@@ -138,16 +148,6 @@ if $audit.records? == null {
   $ocsf.metadata.uid = f"{$audit._s}.{(1000 + $audit._ms - $audit._s * 1000).string().slice(begin=1)}:{$audit.serial}"
   $ocsf.metadata.log_format = "ENRICHED" if $audit.records.where(r => r.enriched? != null).length() > 0 else "RAW"
   drop $audit._ms, $audit._s, $audit.time, $audit.serial
-
-  // The node name is the host name or the IP address of the host, depending on
-  // the `name_format` of the audit daemon.
-  $audit.hostname = $audit.hostname? else $audit.node?
-  if $audit.hostname != null and $audit.hostname.match_regex(r"^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$|:") {
-    $ocsf.device = {ip: ip(move $audit.hostname), type_id: 0}
-  } else if $audit.hostname != null {
-    $ocsf.device = {hostname: move $audit.hostname, type_id: 0}
-  }
-  drop $audit.hostname?, $audit.node?
 
   // The record that defines the event. Records such as CONFIG_CHANGE describe
   // what their system call did, so they take precedence over the SYSCALL
