@@ -1,9 +1,8 @@
 ---
 title: One operator for Umbrella DNS to OCSF
-type: breaking
+type: feature
 authors:
   - mavam
-  - codex
 created: 2026-06-13T07:58:16.435958Z
 ---
 

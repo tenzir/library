@@ -1,32 +1,5 @@
 The Cisco package adds Identity Services Engine (ISE) syslog with OCSF 1.10 mapping, and maps Umbrella DNS to OCSF 1.10.
 
-## 💥 Breaking changes
-
-### One operator for Umbrella DNS to OCSF
-
-Use `cisco::umbrella::ocsf::normalize` to normalize structured Cisco Umbrella DNS events to OCSF:
-
-```tql
-cisco::umbrella::ocsf::normalize
-```
-
-*By @mavam and @codex.*
-
-### Unified Cisco package for Umbrella DNS
-
-Cisco Umbrella DNS support now lives in the unified `cisco` package.
-
-Use the new namespaced operators for file, S3, and OCSF workflows:
-
-```tql
-cisco::umbrella::dns::read
-cisco::umbrella::ocsf::normalize
-```
-
-Installations that previously depended on the legacy Cisco Umbrella package must switch to the `cisco::umbrella::*` operator names.
-
-*By @mavam and @codex in #147.*
-
 ## 🚀 Features
 
 ### Cisco ISE syslog parsing and OCSF mapping
@@ -49,6 +22,31 @@ cisco::ise::ocsf::normalize
 - Alarms, diagnostics, and other messages → Base Event.
 
 *By @zedoraps in #161.*
+
+### One operator for Umbrella DNS to OCSF
+
+Use `cisco::umbrella::ocsf::normalize` to normalize structured Cisco Umbrella DNS events to OCSF:
+
+```tql
+cisco::umbrella::ocsf::normalize
+```
+
+*By @mavam.*
+
+### Unified Cisco package for Umbrella DNS
+
+Cisco Umbrella DNS support now lives in the unified `cisco` package.
+
+Use the new namespaced operators for file, S3, and OCSF workflows:
+
+```tql
+cisco::umbrella::dns::read
+cisco::umbrella::ocsf::normalize
+```
+
+The package replaces the older `cisco-umbrella` package.
+
+*By @mavam in #147.*
 
 ## 🔧 Changes
 
