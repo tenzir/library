@@ -19,6 +19,9 @@ $event = {...$event, cim: $event, ocsf: {}}
 // `unmapped`, so `$event.ocsf` holds the source values until the mapping
 // fills it.
 let $none = [""]
+// Splunk stores times as seconds since the epoch and exports them as numbers or
+// as text, unless a search formats them.
+let $epoch = r"^[0-9]{9,10}(\.[0-9]+)?$"
 $event.ocsf = drop_null_fields({
   _time: $event.cim._time?, file_access_time: $event.cim.file_access_time?,
   file_create_time: $event.cim.file_create_time?,
@@ -38,11 +41,31 @@ $event.ocsf = drop_null_fields({
   response_time: $event.cim.response_time?, cvss: $event.cim.cvss?,
   file_size: $event.cim.file_size? if $event.cim.file_size?.type_kind() != "list",
 })
-$event.cim._time = time($event.cim._time?) if $event.cim._time? not in $none
-$event.cim.file_access_time = time($event.cim.file_access_time?) if $event.cim.file_access_time? not in $none
-$event.cim.file_create_time = time($event.cim.file_create_time?) if $event.cim.file_create_time? not in $none
-$event.cim.file_modify_time = time($event.cim.file_modify_time?) if $event.cim.file_modify_time? not in $none
-$event.cim.query_time = time($event.cim.query_time?) if $event.cim.query_time? not in $none
+if string($event.cim._time?).match_regex($epoch) {
+  $event.cim._time = from_epoch(float($event.cim._time).seconds()).round(1us)
+} else {
+  $event.cim._time = time($event.cim._time?) if $event.cim._time? not in $none
+}
+if string($event.cim.file_access_time?).match_regex($epoch) {
+  $event.cim.file_access_time = from_epoch(float($event.cim.file_access_time).seconds()).round(1us)
+} else {
+  $event.cim.file_access_time = time($event.cim.file_access_time?) if $event.cim.file_access_time? not in $none
+}
+if string($event.cim.file_create_time?).match_regex($epoch) {
+  $event.cim.file_create_time = from_epoch(float($event.cim.file_create_time).seconds()).round(1us)
+} else {
+  $event.cim.file_create_time = time($event.cim.file_create_time?) if $event.cim.file_create_time? not in $none
+}
+if string($event.cim.file_modify_time?).match_regex($epoch) {
+  $event.cim.file_modify_time = from_epoch(float($event.cim.file_modify_time).seconds()).round(1us)
+} else {
+  $event.cim.file_modify_time = time($event.cim.file_modify_time?) if $event.cim.file_modify_time? not in $none
+}
+if string($event.cim.query_time?).match_regex($epoch) {
+  $event.cim.query_time = from_epoch(float($event.cim.query_time).seconds()).round(1us)
+} else {
+  $event.cim.query_time = time($event.cim.query_time?) if $event.cim.query_time? not in $none
+}
 $event.cim.bytes = int($event.cim.bytes?) if $event.cim.bytes? not in $none
 $event.cim.bytes_in = int($event.cim.bytes_in?) if $event.cim.bytes_in? not in $none
 $event.cim.bytes_out = int($event.cim.bytes_out?) if $event.cim.bytes_out? not in $none
