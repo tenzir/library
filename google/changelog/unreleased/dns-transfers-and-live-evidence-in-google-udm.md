@@ -1,6 +1,6 @@
 ---
 title: DNS transfers and live evidence in Google UDM
-type: breaking
+type: change
 authors:
   - zedoraps
 prs:

@@ -1,6 +1,6 @@
 ---
 title: Kunai process signals in OCSF 1.10
-type: breaking
+type: change
 authors:
   - zedoraps
 prs:

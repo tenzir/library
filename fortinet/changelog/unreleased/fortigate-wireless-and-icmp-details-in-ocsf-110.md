@@ -1,6 +1,6 @@
 ---
 title: FortiGate wireless and ICMP details in OCSF 1.10
-type: feature
+type: change
 authors:
   - zedoraps
 prs:

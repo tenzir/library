@@ -1,6 +1,6 @@
 ---
 title: Suricata DNS transfers and ICMP in OCSF 1.10
-type: breaking
+type: change
 authors:
   - zedoraps
 prs:

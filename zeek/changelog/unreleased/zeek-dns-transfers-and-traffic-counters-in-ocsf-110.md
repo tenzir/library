@@ -1,6 +1,6 @@
 ---
 title: Zeek DNS transfers and traffic counters in OCSF 1.10
-type: breaking
+type: change
 authors:
   - zedoraps
 prs:

@@ -1,6 +1,6 @@
 ---
 title: ICMP details for NetFlow and IPFIX in OCSF 1.10
-type: feature
+type: change
 authors:
   - zedoraps
 prs:
