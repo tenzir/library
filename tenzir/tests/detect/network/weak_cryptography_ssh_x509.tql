@@ -1,0 +1,125 @@
+// SSH Activity (class 4007), Zeek X.509 (`x509.log`), and Kerberos
+// Authentication (class 3002) detection with `min_severity="low"` across High,
+// Medium, and Low tiers, plus PQC-safe, AES-CTS, and missing/null cases.
+// 1. Broken SSHv1 protocol version (High).
+from {time: 2026-05-04T09:00:00Z, class_uid: 4007, activity_id: 6, protocol_ver: "1.5",
+      src_endpoint: {ip: 192.0.2.10, port: 51001}, dst_endpoint: {ip: 10.44.88.1, port: 22},
+      connection_info: {protocol_name: "tcp", protocol_num: 6, direction_id: 1}},
+     // 2. Zeek SSH with broken KEX (dh-group1-sha1), arcfour cipher, hmac-md5 MAC (High).
+     {time: 2026-05-04T09:00:01Z, class_uid: 4007, activity_id: 6, protocol_ver: "2",
+      src_endpoint: {ip: 192.0.2.10, port: 51002}, dst_endpoint: {ip: 10.44.88.2, port: 22},
+      unmapped: {kex_alg: "diffie-hellman-group1-sha1", cipher_alg: "arcfour128",
+                 mac_alg: "hmac-md5", host_key_alg: "ssh-dss"}},
+     // 3. Zeek SSH with non-AEAD cipher and `mac_alg: "none"` (High).
+     {time: 2026-05-04T09:00:02Z, class_uid: 4007, activity_id: 6, protocol_ver: "2",
+      src_endpoint: {ip: 192.0.2.10, port: 51003}, dst_endpoint: {ip: 10.44.88.3, port: 22},
+      unmapped: {kex_alg: "mlkem768x25519-sha256", cipher_alg: "aes128-ctr", mac_alg: "none"}},
+     // 4. SSHv1.99 fallback + weak SHA-1 KEX, CBC cipher, SHA-1 MAC, ssh-rsa host key (Medium).
+     {time: 2026-05-04T09:00:03Z, class_uid: 4007, activity_id: 6, protocol_ver: "1.99",
+      src_endpoint: {ip: 192.0.2.11, port: 51004}, dst_endpoint: {ip: 10.44.88.4, port: 22},
+      unmapped: {kex_alg: "diffie-hellman-group14-sha1", cipher_alg: "aes128-cbc",
+                 mac_alg: "hmac-sha1", host_key_alg: "ssh-rsa"}},
+     // 5. Suricata SSH with HASSH only: server offers only weak KEX (+ ext-info-s) and 3des-cbc (Medium).
+     {time: 2026-05-04T09:00:04Z, class_uid: 4007, activity_id: 6, protocol_ver: "2.0",
+      src_endpoint: {ip: 192.0.2.11, port: 51005}, dst_endpoint: {ip: 10.44.88.5, port: 22},
+      server_hassh: {algorithm: "diffie-hellman-group14-sha1,ext-info-s;3des-cbc;hmac-sha1;none",
+                     fingerprint: {algorithm_id: 20, value: "00112233445566778899aabbccddeeff"}}},
+     // 6. Zeek SSH with modern classical KEX `ecdh-sha2-nistp384` (Low, is_alert: false).
+     {time: 2026-05-04T09:00:05Z, class_uid: 4007, activity_id: 6, protocol_ver: "2",
+      src_endpoint: {ip: 192.0.2.12, port: 51006}, dst_endpoint: {ip: 10.44.88.6, port: 22},
+      unmapped: {kex_alg: "ecdh-sha2-nistp384", cipher_alg: "aes256-gcm@openssh.com",
+                 mac_alg: "hmac-sha2-512-etm@openssh.com", host_key_alg: "ssh-ed25519"}},
+     // 7. Suricata SSH with HASSH only: no PQC KEX offered by server (Low, is_alert: false).
+     {time: 2026-05-04T09:00:06Z, class_uid: 4007, activity_id: 6, protocol_ver: "2.0",
+      src_endpoint: {ip: 192.0.2.12, port: 51007}, dst_endpoint: {ip: 10.44.88.7, port: 22},
+      server_hassh: {algorithm: "curve25519-sha256,ecdh-sha2-nistp384;aes256-gcm@openssh.com;hmac-sha2-256;none",
+                     fingerprint: {algorithm_id: 20, value: "11223344556677889900aabbccddeeff"}}},
+     // 8. Zeek x509.log with MD5 signature and RSA-512 key (High).
+     {time: 2026-05-04T09:00:07Z, class_uid: 0, activity_id: 0,
+      metadata: {log_name: "x509.log", product: {name: "Zeek"}},
+      unmapped: {fingerprint: "aaaa1111",
+                 certificate: {subject: "CN=broken-cert.example,O=Corp", issuer: "CN=Legacy CA",
+                               serial: "01", sig_alg: "md5WithRSAEncryption",
+                               key_alg: "rsaEncryption", key_type: "rsa", key_length: 512}}},
+     // 9. Zeek x509.log with SHA-1 signature and RSA-1024 key (Medium).
+     {time: 2026-05-04T09:00:08Z, class_uid: 0, activity_id: 0,
+      metadata: {log_name: "x509.log", product: {name: "Zeek"}},
+      unmapped: {fingerprint: "bbbb2222",
+                 certificate: {subject: "CN=weak-cert.example", issuer: "CN=Example CA",
+                               serial: "02", sig_alg: "sha1WithRSAEncryption",
+                               key_alg: "rsaEncryption", key_type: "rsa", key_length: 1024}}},
+     // 10. Zeek x509.log with DSA-2048 key (Medium).
+     {time: 2026-05-04T09:00:09Z, class_uid: 0, activity_id: 0,
+      metadata: {log_name: "x509.log", product: {name: "Zeek"}},
+      unmapped: {fingerprint: "cccc3333",
+                 certificate: {subject: "CN=dsa-cert.example", issuer: "CN=Example CA",
+                               serial: "03", sig_alg: "dsa-with-SHA256",
+                               key_alg: "dsaEncryption", key_type: "dsa", key_length: 2048}}},
+     // 11. Kerberos (Zeek shape): RC4-HMAC ticket (High).
+     {time: 2026-05-04T09:00:10Z, class_uid: 3002, activity_id: 4, auth_protocol_id: 2,
+      src_endpoint: {ip: 192.0.2.13, port: 51100}, dst_endpoint: {ip: 10.44.88.88, port: 88},
+      user: {name: "alice", domain: "CORP.EXAMPLE"},
+      authentication_token: {type_id: 2, encryption_details: {algorithm: "RC4", algorithm_id: 99, type: "rc4-hmac"}}},
+     // 12. Kerberos (Suricata shape): DES-CBC-MD5 ticket (High).
+     {time: 2026-05-04T09:00:11Z, class_uid: 3002, activity_id: 3, auth_protocol_id: 2,
+      src_endpoint: {ip: 192.0.2.13, port: 51101}, dst_endpoint: {ip: 10.44.88.88, port: 88},
+      user: {name: "bob", domain: "CORP.EXAMPLE"},
+      authentication_token: {type_id: 1, encryption_details: {algorithm: "DES", algorithm_id: 1, type: "des-cbc-md5"}}},
+     // 13. Kerberos (OCSF 1.10.0 algorithm_id 7 RC4, no type string) (High).
+     {time: 2026-05-04T09:00:12Z, class_uid: 3002, activity_id: 3, auth_protocol_id: 2,
+      src_endpoint: {ip: 192.0.2.13, port: 51102}, dst_endpoint: {ip: 10.44.88.88, port: 88},
+      user: {name: "carol", domain: "CORP.EXAMPLE"},
+      authentication_token: {type_id: 1, encryption_details: {algorithm: "RC4", algorithm_id: 7}}},
+     // 14. Kerberos: TripleDES ticket (Medium, must NOT classify as single DES High).
+     {time: 2026-05-04T09:00:13Z, class_uid: 3002, activity_id: 4, auth_protocol_id: 2,
+      src_endpoint: {ip: 192.0.2.13, port: 51103}, dst_endpoint: {ip: 10.44.88.88, port: 88},
+      user: {name: "dave", domain: "CORP.EXAMPLE"},
+      authentication_token: {type_id: 2, encryption_details: {algorithm: "TripleDES", algorithm_id: 2, type: "des-ede3-cbc-Env-OID"}}},
+     // --- Negative cases at min_severity="low" ---
+     // 15. Kerberos AES-256-CTS-HMAC-SHA1-96 (modern AD standard — clean).
+     {time: 2026-05-04T09:00:14Z, class_uid: 3002, activity_id: 3, auth_protocol_id: 2,
+      src_endpoint: {ip: 192.0.2.20, port: 51104}, dst_endpoint: {ip: 10.44.88.88, port: 88},
+      user: {name: "alice", domain: "CORP.EXAMPLE"},
+      authentication_token: {type_id: 1, encryption_details: {algorithm: "AES", algorithm_id: 3, type: "aes256-cts-hmac-sha1-96"}}},
+     // 16. OpenSSH 10.0 PQC hybrid KEX + AEAD (`mac_alg: "none"` ignored) + ssh-ed25519 (Informational only).
+     {time: 2026-05-04T09:00:15Z, class_uid: 4007, activity_id: 6, protocol_ver: "2",
+      src_endpoint: {ip: 192.0.2.20, port: 51008}, dst_endpoint: {ip: 10.44.88.10, port: 22},
+      unmapped: {kex_alg: "mlkem768x25519-sha256", cipher_alg: "aes256-gcm@openssh.com",
+                 mac_alg: "none", host_key_alg: "ssh-ed25519"}},
+     // 17. OpenSSH PQC hybrid sntrup761x25519 + chacha20-poly1305 + ML-DSA host key.
+     {time: 2026-05-04T09:00:16Z, class_uid: 4007, activity_id: 6, protocol_ver: "2",
+      src_endpoint: {ip: 192.0.2.20, port: 51009}, dst_endpoint: {ip: 10.44.88.11, port: 22},
+      unmapped: {kex_alg: "sntrup761x25519-sha512@openssh.com", cipher_alg: "chacha20-poly1305@openssh.com",
+                 mac_alg: "hmac-sha2-512-etm@openssh.com", host_key_alg: "ssh-mldsa65"}},
+     // 18. Suricata SSH where both peers offer ML-KEM hybrid KEX alongside classical fallback.
+     {time: 2026-05-04T09:00:17Z, class_uid: 4007, activity_id: 6, protocol_ver: "2.0",
+      src_endpoint: {ip: 192.0.2.20, port: 51010}, dst_endpoint: {ip: 10.44.88.12, port: 22},
+      client_hassh: {algorithm: "mlkem768x25519-sha256,curve25519-sha256;aes256-gcm@openssh.com;hmac-sha2-256;none",
+                     fingerprint: {algorithm_id: 20, value: "22334455667788990011aabbccddeeff"}},
+      server_hassh: {algorithm: "mlkem768x25519-sha256,curve25519-sha256;aes256-gcm@openssh.com;hmac-sha2-256;none",
+                     fingerprint: {algorithm_id: 20, value: "33445566778899001122aabbccddeeff"}}},
+     // 19. Minimal SSH event with missing protocol_ver, HASSH, and unmapped.
+     {time: 2026-05-04T09:00:18Z, class_uid: 4007, activity_id: 6,
+      src_endpoint: {ip: 192.0.2.20, port: 51011}, dst_endpoint: {ip: 10.44.88.13, port: 22}},
+     // 20. Standard RSA-3072 X.509 cert (Informational only — suppressed at low).
+     {time: 2026-05-04T09:00:19Z, class_uid: 0, activity_id: 0,
+      metadata: {log_name: "x509.log", product: {name: "Zeek"}},
+      unmapped: {fingerprint: "dddd4444",
+                 certificate: {subject: "CN=calendar.example", issuer: "CN=Example CA",
+                               serial: "04", sig_alg: "sha256WithRSAEncryption",
+                               key_alg: "rsaEncryption", key_type: "rsa", key_length: 3072}}},
+     // 21. PQC ML-DSA-65 X.509 cert.
+     {time: 2026-05-04T09:00:20Z, class_uid: 0, activity_id: 0,
+      metadata: {log_name: "x509.log", product: {name: "Zeek"}},
+      unmapped: {fingerprint: "eeee5555",
+                 certificate: {subject: "CN=pqc-cert.example", issuer: "CN=PQC CA",
+                               serial: "05", sig_alg: "ML-DSA-65",
+                               key_alg: "id-ML-DSA-65", key_type: "ml-dsa-65"}}},
+     // 22. Zeek x509.log without key/sig fields (graceful degradation).
+     {time: 2026-05-04T09:00:21Z, class_uid: 0, activity_id: 0,
+      metadata: {log_name: "x509.log", product: {name: "Zeek"}},
+      unmapped: {fingerprint: "ffff6666",
+                 certificate: {subject: "CN=partial.example", issuer: "CN=Example CA", serial: "06"}}}
+tenzir::detect::network::weak_cryptography min_severity="low"
+this = ocsf_cast(this)
+drop time, metadata.uid, finding_info.uid

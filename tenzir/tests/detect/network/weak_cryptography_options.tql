@@ -1,0 +1,40 @@
+// Verify default `min_severity="medium"` suppresses non-PQC Low/Informational
+// findings (standard TLS 1.2, TLS 1.3 with classical curve, classical SSH, and
+// RSA-3072 X.509) while emitting High/Medium alerts for non-exempt destinations
+// and respecting `allow_destinations` (IP and case-insensitive SNI).
+from {time: 2026-05-04T10:00:00Z, class_uid: 4001, activity_id: 6,
+      src_endpoint: {ip: 192.0.2.10, port: 52001}, dst_endpoint: {ip: 198.51.100.50, port: 443},
+      tls: {version: "SSLv3"}},
+     {time: 2026-05-04T10:00:01Z, class_uid: 4001, activity_id: 6,
+      src_endpoint: {ip: 192.0.2.10, port: 52002}, dst_endpoint: {ip: 198.51.100.51, port: 443},
+      tls: {version: "TLSv1", sni: "Legacy-Printer.Corp.Example"}},
+     // Classical TLS 1.3 + x25519 (Low — suppressed by default).
+     {time: 2026-05-04T10:00:02Z, class_uid: 4001, activity_id: 6,
+      src_endpoint: {ip: 192.0.2.10, port: 52003}, dst_endpoint: {ip: 198.51.100.52, port: 443},
+      tls: {version: "TLSv13", cipher: "TLS_AES_256_GCM_SHA384"},
+      unmapped: {curve: "x25519"}},
+     // Standard TLS 1.2 + strong AEAD + secp384r1 (Low — suppressed by default).
+     {time: 2026-05-04T10:00:03Z, class_uid: 4001, activity_id: 6,
+      src_endpoint: {ip: 192.0.2.10, port: 52004}, dst_endpoint: {ip: 198.51.100.54, port: 443},
+      tls: {version: "TLSv12", cipher: "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384"},
+      unmapped: {curve: "secp384r1"}},
+     // Classical SSH ecdh-sha2-nistp384 (Low — suppressed by default).
+     {time: 2026-05-04T10:00:04Z, class_uid: 4007, activity_id: 6, protocol_ver: "2",
+      src_endpoint: {ip: 192.0.2.10, port: 52005}, dst_endpoint: {ip: 10.44.88.6, port: 22},
+      unmapped: {kex_alg: "ecdh-sha2-nistp384", cipher_alg: "aes256-gcm@openssh.com",
+                 mac_alg: "hmac-sha2-512-etm@openssh.com", host_key_alg: "ssh-ed25519"}},
+     // Standard RSA-3072 X.509 cert (Informational — suppressed by default).
+     {time: 2026-05-04T10:00:05Z, class_uid: 0, activity_id: 0,
+      metadata: {log_name: "x509.log", product: {name: "Zeek"}},
+      unmapped: {fingerprint: "9999aaaa",
+                 certificate: {subject: "CN=normal.example", issuer: "CN=Example CA",
+                               serial: "20", sig_alg: "sha256WithRSAEncryption",
+                               key_alg: "rsaEncryption", key_type: "rsa", key_length: 3072}}},
+     // Non-exempt broken RC4 cipher on TLS 1.2 (High — emits ONLY High trait, omits Low traits).
+     {time: 2026-05-04T10:00:06Z, class_uid: 4001, activity_id: 6,
+      src_endpoint: {ip: 192.0.2.10, port: 52006}, dst_endpoint: {ip: 198.51.100.53, port: 443},
+      tls: {version: "TLSv12", cipher: "TLS_RSA_WITH_RC4_128_SHA"},
+      unmapped: {curve: "secp256r1"}}
+tenzir::detect::network::weak_cryptography allow_destinations=["198.51.100.50", "legacy-printer.corp.example"]
+this = ocsf_cast(this)
+drop time, metadata.uid, finding_info.uid
