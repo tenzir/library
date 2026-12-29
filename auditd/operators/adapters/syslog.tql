@@ -1,0 +1,71 @@
+---
+description: |
+  Rebuilds the `audit.log` line of a Linux Audit record from a Syslog event.
+
+  The audit dispatcher's Syslog plugin (`audisp-syslog`, application name
+  `audispd` or `audisp-syslog`) sends every record as a Syslog message. The
+  message is the native record line, with four differences that the operator
+  undoes:
+
+  - RFC 5424 events carry the text in `message`, RFC 3164 events in `content`.
+  - Forwarding through the local Syslog socket adds a leading space.
+  - In the `ENRICHED` format, the plugin replaces the `0x1D` separator before
+    the resolved values with a space. The operator puts it back before the
+    first upper-case key outside quotes, which is where the resolved values
+    start.
+  - The Syslog header names the host. The operator adds it to the line as
+    `node=`, unless the record names its host itself.
+
+  ```tql
+  accept_tcp "0.0.0.0:514" {
+    read_syslog
+  }
+  where app_name in auditd::$syslog_app_names
+  auditd::adapters::syslog
+  auditd::ocsf::normalize time=timestamp
+  ```
+
+  The plugin also forwards the end-of-event marker `EOE`, which the audit
+  daemon does not write to `audit.log`. `auditd::assemble` keeps its line in
+  `raw_data` and drops the empty record. Messages that are not audit
+  records, such as the start message of the plugin, become Base Events that
+  keep the text in `message` and `raw_data`, and `auditd::parse` warns about
+  them. They carry no audit stamp: pass the Syslog timestamp as `time` to
+  `auditd::ocsf::normalize`, as above. The operator adds no `node=` to them
+  either: pass `origin=hostname` to give them a device. The operator converts the RFC 3164
+  timestamp, which has no year and no time zone, to a time in UTC in the
+  current year.
+
+  Records that journald collected and rsyslog forwards from the journal have
+  another form, such as `USER_LOGIN pid=640 …` with the application name `audit`.
+  They lack the audit stamp, so their records cannot be assembled. Forward
+  the journal entries as JSON instead and read them with
+  `auditd::adapters::journal`, or use the Syslog plugin.
+
+  Configure the plugin with `name_format = HOSTNAME` in `auditd.conf`, so that
+  every record names its host, also behind a relay that replaces the host name
+  in the Syslog header. Run the plugin without its `interpret`
+  argument: interpreted records carry a formatted date instead of the audit
+  stamp with the serial number, so they cannot be assembled. On RHEL and compatible systems, the plugin
+  comes with the `audispd-plugins` package. Raise the Syslog message size,
+  for example `$MaxMessageSize 64k` in rsyslog: rsyslog cuts longer userspace
+  records at its default of 8 KB without notice. The kernel splits long
+  `EXECVE` records itself, so they stay below that size.
+args:
+  positional:
+    - name: syslog
+      type: field
+      description: The Syslog event to read, as `read_syslog` produces it.
+      default: this
+    - name: line
+      type: field
+      description: The field that receives the `audit.log` line.
+      default: line
+---
+
+$line = ($syslog.message? else $syslog.content?).trim_start().replace_regex("^((?:[^'\"]|'[^']*'|\"[^\"]*\")*?) ([A-Z][A-Z0-9_]*=)", "\\1\x1d\\2")
+// Name the host in the way of `name_format`, unless the record does so itself.
+$line = f"node={$syslog.hostname} {$line}" if $syslog.hostname? != null and $line.starts_with("type=") else $line
+// RFC 3164 timestamps have no year and no time zone. Read them as UTC in the
+// current year, so that lines without an audit stamp get a time.
+$syslog.timestamp = $syslog.timestamp.parse_time("%b %e %H:%M:%S", reference=now()) if $syslog.content? != null and $syslog.timestamp? != null else $syslog.timestamp?
