@@ -18,19 +18,24 @@ $event.cim.tag = ["service", "report"]
 // --- CIM: occurrence and status attributes ----
 
 $event.cim._time = $event.ocsf.time
-// Creating a service installs it. A reconfiguration, pause, or continuation
-// reports no CIM status.
-match $event.ocsf.activity_id? {
-  1 => {
-    $event.cim.status = "installed"
+// Creating a service installs it. A failed start or a stop by failure, such
+// as a crash, is critical. A reconfiguration, pause, or continuation reports
+// no CIM status.
+if $event.ocsf.status_id? == 2 and $event.ocsf.activity_id? in [3, 4] {
+  $event.cim.status = "critical"
+} else {
+  match $event.ocsf.activity_id? {
+    1 => {
+      $event.cim.status = "installed"
+    }
+    3 => {
+      $event.cim.status = "started"
+    }
+    4 => {
+      $event.cim.status = "stopped"
+    }
+    _ => {}
   }
-  3 => {
-    $event.cim.status = "started"
-  }
-  4 => {
-    $event.cim.status = "stopped"
-  }
-  _ => {}
 }
 // Boot and system start apply to drivers and have no CIM start mode.
 match $event.ocsf.win_service?.service_start_type_id? {
@@ -52,12 +57,24 @@ $event.cim.dest = $event.ocsf.device?.hostname? else $event.ocsf.device?.ip? els
 
 // --- CIM: service attributes ------------------
 
-$event.cim.service_name = $event.ocsf.win_service?.name?
+// The Service Control Manager names the service of a state report by its
+// display name, which Windows Service Activity keeps as a label.
+let $state_reports = ["7000", "7023", "7031", "7034", "7036"]
+$event.cim.service_name = (
+  $event.ocsf.win_service?.labels?[0]?
+    if $event.ocsf.metadata.product?.name? == "Service Control Manager"
+      and $event.ocsf.metadata.event_code? in $state_reports
+    else null
+) else $event.ocsf.win_service?.name?
 $event.cim.service_path = $event.ocsf.win_service?.service_file?.path? else $event.ocsf.win_service?.cmd_line?
 $event.cim.service_exec = $event.ocsf.win_service?.service_file?.name?
 $event.cim.service_hash = [...$event.ocsf.win_service?.service_file?.hashes?.map(h => h.value)]
 // The service runs as its start account.
 $event.cim.user = $event.ocsf.win_service?.service_start_name?
+// The Service Control Manager reports state changes from its own process.
+if $event.ocsf.actor?.process?.pid? != null {
+  $event.cim.process_id = $event.ocsf.actor.process.pid
+}
 
 // --- CIM: product attributes ------------------
 

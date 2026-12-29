@@ -25,7 +25,6 @@ $ocsf.metadata = {
   log_provider: "OpenTelemetry",
   log_source: $claude_code.scope.name?,
   log_level: $claude_code.severity_text?,
-  logged_time: $claude_code.observed_time?,
   // Only span_id identifies a source record; tool-call IDs identify shared invocations.
   original_event_uid: $claude_code.span_id? if $claude_code.signal? == "trace" else null,
   // Correlate by prompt/turn; keep session, invocation, and trace IDs separate.
@@ -37,7 +36,7 @@ $ocsf.metadata = {
     vendor_name: "Anthropic",
     version: $claude_code.resource.service_version? else $claude_code.app_version?,
   },
-  version: "1.9.0",
+  version: "1.10.0",
 }
 
 // Instrumentation-scope version is the logger version, not the application
@@ -46,7 +45,9 @@ $ocsf.metadata.loggers = [{
   name: move $claude_code.scope.name?,
   version: move $claude_code.scope.version?,
   log_provider: "OpenTelemetry",
+  received_time: $claude_code.observed_time?,
 }]
+$ocsf.metadata.received_time = $claude_code.observed_time?
 
 $ocsf.time = $claude_code.time? else $claude_code.start_time? else $claude_code.observed_time?
 // Top-level timing describes aggregates; discrete events use time and trace timing.
@@ -116,13 +117,15 @@ $ocsf._mapping.actor = {
 $ocsf._mapping.device = {
   hostname: $claude_code.resource.host_name?,
   name: $claude_code.resource.host_name?,
+  // The operating system's machine ID.
+  uid: $claude_code.resource.host_id?,
   os: {
     name: $claude_code.resource.os_type?,
     version: $claude_code.resource.os_version?,
   } if $claude_code.resource.os_type? != null else null,
   // Host type is required but not reported.
   type_id: 0,
-} if $claude_code.resource.host_name? != null else null
+} if $claude_code.resource.host_name? != null or $claude_code.resource.host_id? != null else null
 $ocsf._mapping.message_context = {
   uid: $claude_code.session_id?,
   name: $claude_code.prompt_id?,

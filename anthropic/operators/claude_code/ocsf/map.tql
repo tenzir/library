@@ -1,5 +1,5 @@
 ---
-description: Maps a canonical claude_code event to OCSF 1.9.0.
+description: Maps a canonical claude_code event to OCSF 1.10.0.
 args:
   positional:
     - name: claude_code
@@ -12,6 +12,9 @@ args:
 
 $ocsf = {}
 anthropic::claude_code::ocsf::common $claude_code, $ocsf
+
+// Some class mappings consume the tool ID as a process or request ID.
+$ocsf._mapping.tool_use_id = $claude_code.tool_use_id?
 
 match $claude_code.event_name {
   "auth" if $claude_code.auth_action? == "login" => {
@@ -43,12 +46,12 @@ match $claude_code.event_name {
   }
   _ => {
     if $claude_code.event_name == "tool_decision" and
-              $claude_code.process_name? == null and
+              $claude_code.tool_kind? == null and
               $claude_code.remote_tool? == true {
       anthropic::claude_code::ocsf::events::api_authorization $claude_code, $ocsf
     } else if $claude_code.file_operation? != null and $claude_code.file_path? != null {
       anthropic::claude_code::ocsf::events::file_system_activity $claude_code, $ocsf
-    } else if $claude_code.process_name? != null {
+    } else if $claude_code.tool_kind? == "process" {
       anthropic::claude_code::ocsf::events::process_activity $claude_code, $ocsf
     } else if $claude_code.event_name in [
       "api_request",

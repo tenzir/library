@@ -119,6 +119,14 @@ if $into.source.timestamp? == null and $into.payload.match_regex($header) {
     $into.source = {...$into.header, ...$into.source.drop_null_fields()}
   }
 }
+// A syslog reader takes the first word after the hostname as tag, also
+// without a colon. A relay that forwards the header of the ISE node then
+// splits its timestamp. The ISE category becomes the tag, which the
+// reassembly puts back in front of the segment.
+if $into.source.app_name?.match_regex("^[A-Z][a-z]{2}$") and $into.source.process_id? == null and $into.payload.match_regex("^[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} ") {
+  $into.payload = f"{$into.source.app_name} {$into.payload}"
+  $into.source.app_name = null
+}
 if $into.category == null {
   $into.category = $into.source.app_name?
 }
@@ -128,6 +136,10 @@ if $into.origin == null {
 cisco::ise::reassemble $into.payload, $into.reassembly, category=$into.category, origin=$into.origin, on=$into.on, span=$span
 cisco::ise::parse $into.reassembly.message, $into.ise, category=$into.category, reassembly=$into.reassembly
 $into.ise.syslog = $into.source
+// The mapping keeps the ISE category, so a tag that repeats it adds nothing.
+if $into.ise.category? != null and $into.ise.syslog.app_name? == $into.ise.category {
+  $into.ise.syslog.app_name = null
+}
 if $into.ise.complete? == null {
   // Keep what the Syslog event says when it carries no ISE message.
   $into.ise.message_text = $into.reassembly.message

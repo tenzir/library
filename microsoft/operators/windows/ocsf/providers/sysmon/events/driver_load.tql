@@ -17,9 +17,9 @@ $ocsf.class_uid = 1002
 $ocsf.activity_id = 1  // Load
 $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
 
-// Sysmon reports driver loads from the kernel (PID 4 / System), so there is no
-// meaningful user-space actor. The required actor object is left empty.
-$ocsf.actor = {}
+// Sysmon reports driver loads from the kernel (PID 4 / System) without the
+// process or account that loaded the driver, so the required actor stays
+// absent instead of becoming an empty object.
 
 $ocsf.driver = {
   file: {
@@ -37,17 +37,15 @@ $ocsf.driver = {
 $ocsf.driver.file.name = $ocsf.driver.file.path.split("\\")[-1]
 
 // Attach digital-signature details when the driver is signed.
-if $windows.EventData.Signed == "true" {
-  $ocsf.driver.file.signature = {
-    algorithm_id: 0,  // Unknown — Sysmon does not report the algorithm
+if string($windows.EventData.Signed) == "true" {
+  $ocsf.driver.file.signatures = [{
+    algorithm_id: 0,  // Sysmon does not report the algorithm.
     state_id: microsoft::$sysmon_signature_states[$windows.EventData.SignatureStatus]?,
-  }
-  if $windows.EventData.Signature != null {
-    $ocsf.driver.file.signature.certificate = {
-      issuer: move $windows.EventData.Signature,
-    }
-  }
+  }]
 }
 drop $windows.EventData.Signed
-drop $windows.EventData.Signature
+// Sysmon supplies the signer name without a certificate serial or issuer.
+if $windows.EventData.Signature? in [null, "-"] {
+  drop $windows.EventData.Signature?
+}
 drop $windows.EventData.SignatureStatus

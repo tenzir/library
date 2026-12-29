@@ -117,6 +117,138 @@ let $defender_severities = {
   Severe: 5,
 }
 
+// The OCSF severity for each Windows event level, for events whose mapping
+// has no better source of severity. Windows Event XML writes the level as a
+// number, and Winlogbeat without the event XML as a text in the language of
+// the host. Log Always (0), which most Security events use, states no
+// severity, and neither does an unknown level.
+let $windows_level_severity_ids = {
+  "1": 5,  // Critical
+  "2": 3,  // Error → Medium
+  "3": 2,  // Warning → Low
+  "4": 1,  // Information → Informational
+  "5": 1,  // Verbose → Informational
+  critical: 5,
+  error: 3,
+  warning: 2,
+  information: 1,
+  verbose: 1,
+  kritisch: 5,
+  fehler: 3,
+  warnung: 2,
+  informationen: 1,
+  "ausführlich": 1,
+}
+
+// The English texts of Win32 errors that the Service Control Manager reports
+// when a service fails to start or stops (7000, 7023), by error code, from
+// Microsoft's System Error Codes:
+// https://learn.microsoft.com/windows/win32/debug/system-error-codes--0-499-
+// https://learn.microsoft.com/windows/win32/debug/system-error-codes--500-999-
+// https://learn.microsoft.com/windows/win32/debug/system-error-codes--1000-1299-
+// Other codes keep only their status code.
+let $windows_system_errors = {
+  "2": "The system cannot find the file specified.",
+  "3": "The system cannot find the path specified.",
+  "5": "Access is denied.",
+  "21": "The device is not ready.",
+  "87": "The parameter is incorrect.",
+  "577": "Windows cannot verify the digital signature for this file. A recent hardware or software change might have installed a file that is signed incorrectly or damaged, or that might be malicious software from an unknown source.",
+  "1053": "The service did not respond to the start or control request in a timely fashion.",
+  "1058": "The service cannot be started, either because it is disabled or because it has no enabled devices associated with it.",
+  "1060": "The specified service does not exist as an installed service.",
+  "1064": "An exception occurred in the service when handling the control request.",
+  "1066": "The service has returned a service-specific error code.",
+  "1067": "The process terminated unexpectedly.",
+  "1068": "The dependency service or group failed to start.",
+  "1069": "The service did not start due to a logon failure.",
+  "1072": "The specified service has been marked for deletion.",
+  "1075": "The dependency service does not exist or has been marked for deletion.",
+  "1077": "No attempts to start the service have been made since the last boot.",
+  "1079": "The account specified for this service is different from the account specified for other services running in the same process.",
+  "1275": "This driver has been blocked from loading.",
+}
+
+// The texts of the NTLM credential validation error codes that 4776 reports,
+// by lowercase status code, from Microsoft's documentation of the event:
+// https://learn.microsoft.com/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-4776
+// Other codes keep only their status code.
+let $windows_ntlm_errors = {
+  "0xc0000064": "The username you typed does not exist. Bad username.",
+  "0xc000006a": "Account logon with misspelled or bad password.",
+  "0xc000006d": "Generic logon failure.",
+  "0xc000006f": "Account logon outside authorized hours.",
+  "0xc0000070": "Account logon from unauthorized workstation.",
+  "0xc0000071": "Account logon with expired password.",
+  "0xc0000072": "Account logon to account disabled by administrator.",
+  "0xc0000193": "Account logon with expired account.",
+  "0xc0000224": "Account logon with \"Change Password at Next Logon\" flagged.",
+  "0xc0000234": "Account logon with account locked.",
+  "0xc0000371": "The local account store does not contain secret material for the specified account.",
+}
+
+// The meanings of the Kerberos error codes that 4768, 4769, and 4771 report,
+// by lowercase hexadecimal code, verbatim from RFC 4120, section 7.5.9:
+// https://www.rfc-editor.org/rfc/rfc4120#section-7.5.9
+// Codes that the RFC reserves, which Windows uses for smart card and realm
+// errors, and other codes keep only their status code.
+let $kerberos_errors = {
+  "0x1": "Client's entry in database has expired",  // KDC_ERR_NAME_EXP
+  "0x2": "Server's entry in database has expired",  // KDC_ERR_SERVICE_EXP
+  "0x3": "Requested protocol version number not supported",  // KDC_ERR_BAD_PVNO
+  "0x4": "Client's key encrypted in old master key",  // KDC_ERR_C_OLD_MAST_KVNO
+  "0x5": "Server's key encrypted in old master key",  // KDC_ERR_S_OLD_MAST_KVNO
+  "0x6": "Client not found in Kerberos database",  // KDC_ERR_C_PRINCIPAL_UNKNOWN
+  "0x7": "Server not found in Kerberos database",  // KDC_ERR_S_PRINCIPAL_UNKNOWN
+  "0x8": "Multiple principal entries in database",  // KDC_ERR_PRINCIPAL_NOT_UNIQUE
+  "0x9": "The client or server has a null key",  // KDC_ERR_NULL_KEY
+  "0xa": "Ticket not eligible for postdating",  // KDC_ERR_CANNOT_POSTDATE
+  "0xb": "Requested starttime is later than end time",  // KDC_ERR_NEVER_VALID
+  "0xc": "KDC policy rejects request",  // KDC_ERR_POLICY
+  "0xd": "KDC cannot accommodate requested option",  // KDC_ERR_BADOPTION
+  "0xe": "KDC has no support for encryption type",  // KDC_ERR_ETYPE_NOSUPP
+  "0xf": "KDC has no support for checksum type",  // KDC_ERR_SUMTYPE_NOSUPP
+  "0x10": "KDC has no support for padata type",  // KDC_ERR_PADATA_TYPE_NOSUPP
+  "0x11": "KDC has no support for transited type",  // KDC_ERR_TRTYPE_NOSUPP
+  "0x12": "Clients credentials have been revoked",  // KDC_ERR_CLIENT_REVOKED
+  "0x13": "Credentials for server have been revoked",  // KDC_ERR_SERVICE_REVOKED
+  "0x14": "TGT has been revoked",  // KDC_ERR_TGT_REVOKED
+  "0x15": "Client not yet valid; try again later",  // KDC_ERR_CLIENT_NOTYET
+  "0x16": "Server not yet valid; try again later",  // KDC_ERR_SERVICE_NOTYET
+  "0x17": "Password has expired; change password to reset",  // KDC_ERR_KEY_EXPIRED
+  "0x18": "Pre-authentication information was invalid",  // KDC_ERR_PREAUTH_FAILED
+  "0x19": "Additional pre-authentication required",  // KDC_ERR_PREAUTH_REQUIRED
+  "0x1a": "Requested server and ticket don't match",  // KDC_ERR_SERVER_NOMATCH
+  "0x1b": "Server principal valid for user2user only",  // KDC_ERR_MUST_USE_USER2USER
+  "0x1c": "KDC Policy rejects transited path",  // KDC_ERR_PATH_NOT_ACCEPTED
+  "0x1d": "A service is not available",  // KDC_ERR_SVC_UNAVAILABLE
+  "0x1f": "Integrity check on decrypted field failed",  // KRB_AP_ERR_BAD_INTEGRITY
+  "0x20": "Ticket expired",  // KRB_AP_ERR_TKT_EXPIRED
+  "0x21": "Ticket not yet valid",  // KRB_AP_ERR_TKT_NYV
+  "0x22": "Request is a replay",  // KRB_AP_ERR_REPEAT
+  "0x23": "The ticket isn't for us",  // KRB_AP_ERR_NOT_US
+  "0x24": "Ticket and authenticator don't match",  // KRB_AP_ERR_BADMATCH
+  "0x25": "Clock skew too great",  // KRB_AP_ERR_SKEW
+  "0x26": "Incorrect net address",  // KRB_AP_ERR_BADADDR
+  "0x27": "Protocol version mismatch",  // KRB_AP_ERR_BADVERSION
+  "0x28": "Invalid msg type",  // KRB_AP_ERR_MSG_TYPE
+  "0x29": "Message stream modified",  // KRB_AP_ERR_MODIFIED
+  "0x2a": "Message out of order",  // KRB_AP_ERR_BADORDER
+  "0x2c": "Specified version of key is not available",  // KRB_AP_ERR_BADKEYVER
+  "0x2d": "Service key not available",  // KRB_AP_ERR_NOKEY
+  "0x2e": "Mutual authentication failed",  // KRB_AP_ERR_MUT_FAIL
+  "0x2f": "Incorrect message direction",  // KRB_AP_ERR_BADDIRECTION
+  "0x30": "Alternative authentication method required",  // KRB_AP_ERR_METHOD
+  "0x31": "Incorrect sequence number in message",  // KRB_AP_ERR_BADSEQ
+  "0x32": "Inappropriate type of checksum in message",  // KRB_AP_ERR_INAPP_CKSUM
+  "0x33": "Policy rejects transited path",  // KRB_AP_PATH_NOT_ACCEPTED
+  "0x34": "Response too big for UDP; retry with TCP",  // KRB_ERR_RESPONSE_TOO_BIG
+  "0x3c": "Generic error (description in e-text)",  // KRB_ERR_GENERIC
+  "0x3d": "Field is too long for this implementation",  // KRB_ERR_FIELD_TOOLONG
+  "0x43": "No TGT available to validate USER-TO-USER",  // KRB_AP_ERR_NO_TGT
+  "0x45": "Ticket must be for USER-TO-USER",  // KRB_AP_ERR_USER_TO_USER_REQUIRED
+}
+
 // The Windows event level for each NXLog `EventType` caption. NXLog Community
 // Edition writes no level, but derives `EventType` from it: audit events have
 // level 0 (Log Always) and the other captions name levels 1 to 5.
@@ -181,10 +313,13 @@ let $windows_security_messages = {
   "%%7186": "Query status of service",
   "%%7188": "Start the service",
   "%%7680": "Create Child",
+  "%%7681": "Delete Child",
   "%%7682": "List Contents",
+  "%%7683": "Write Self",
   "%%7684": "Read Property",
   "%%7685": "Write Property",
   "%%7686": "Delete Tree",
+  "%%7687": "List Object",
   "%%7688": "Control Access",
   // Reasons for granted access in AccessReason (4656, 5145).
   "%%1801": "Granted by",
@@ -238,6 +373,7 @@ let $windows_security_messages = {
   // Logon failure reasons (4625).
   "%%2304": "An Error occured during Logon.",
   "%%2309": "The specified account's password has expired.",
+  "%%2310": "Account currently disabled.",
   "%%2313": "Unknown user name or bad password.",
   // Cryptographic key operations (5058, 5059, 5061).
   "%%2458": "Read persisted key from file.",
@@ -301,6 +437,16 @@ let $windows_security_messages = {
   "%%14676": "Active Directory Domain Services",
   "%%14678": "Yes",
   "%%14679": "No",
+  // Windows Filtering Platform connections (5156, 5157), as Windows renders
+  // them in English messages of these events.
+  "%%1826": "False",
+  "%%14592": "Inbound",
+  "%%14593": "Outbound",
+  "%%14608": "Resource Assignment",
+  "%%14609": "Listen",
+  "%%14610": "Receive/Accept",
+  "%%14611": "Connect",
+  "%%14646": "Domain",
 }
 
 // Security-Auditing EventData fields whose values Windows renders from
@@ -324,6 +470,8 @@ let $windows_security_message_fields = {
   ImpersonationLevel: "tokens",
   ElevatedToken: "tokens",
   VirtualAccount: "tokens",
+  RestrictedAdminMode: "tokens",
+  RemoteCredentialGuard: "tokens",
   FailureReason: "tokens",
   TokenElevationType: "tokens",
   // Registry values (4657). The value data holds a placeholder for types
@@ -364,6 +512,13 @@ let $windows_security_message_fields = {
   Operation: "tokens",
   KeyType: "tokens",
   ReadOperation: "tokens",
+  // Windows Filtering Platform connections (5156, 5157).
+  Direction: "tokens",
+  LayerName: "tokens",
+  OriginalProfile: "tokens",
+  CurrentProfile: "tokens",
+  IsLoopback: "tokens",
+  HasRemoteDynamicKeywordAddress: "tokens",
 }
 
 // Titles of Windows events by provider and event ID, from the Microsoft
@@ -387,9 +542,20 @@ let $windows_event_titles = {
     "4776": "The computer attempted to validate the credentials for an account",
     "4778": "A session was reconnected to a Window Station",
     "4779": "A session was disconnected from a Window Station",
+    "5156": "The Windows Filtering Platform has permitted a connection",
+    "5157": "The Windows Filtering Platform has blocked a connection",
     "5632": "A request was made to authenticate to a wireless network",
     "6272": "Network Policy Server granted access to a user",
     "6273": "Network Policy Server denied access to a user",
     "6278": "Network Policy Server granted full access to a user because the host met the defined health policy",
+  },
+  "Microsoft-Windows-TerminalServices-LocalSessionManager": {
+    "21": "Remote Desktop Services: Session logon succeeded",
+    "23": "Remote Desktop Services: Session logoff succeeded",
+    "24": "Remote Desktop Services: Session has been disconnected",
+    "25": "Remote Desktop Services: Session reconnection succeeded",
+  },
+  "Microsoft-Windows-TerminalServices-RemoteConnectionManager": {
+    "1149": "Remote Desktop Services: User authentication succeeded",
   },
 }

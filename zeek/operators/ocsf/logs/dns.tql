@@ -1,6 +1,6 @@
 ---
 description: |
-  Zeek dns.log → OCSF DNS Activity.
+  Zeek dns.log → OCSF DNS Activity or DNS Zone Transfer Activity.
 args:
   positional:
     - name: event
@@ -15,10 +15,18 @@ zeek::ocsf::map_network $event, $ocsf
 
 // --- OCSF: classification attributes ----------
 
-$ocsf.activity_id = 6
+// Zeek sets the response code only from a response and the query type only
+// from a query. A record that lacks one of them holds the other side alone.
+if $event.rcode? == null {
+  $ocsf.activity_id = 1
+} else if $event.qtype? == null and $event.qtype_name? == null {
+  $ocsf.activity_id = 2
+} else {
+  $ocsf.activity_id = 6
+}
 $ocsf.class_uid = 4003
 $ocsf.opcode_id = 0
-$ocsf.severity_id = 1
+$ocsf.severity_id = 0
 $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
 
 // --- OCSF: context attributes -----------------
@@ -50,6 +58,8 @@ let $rcode_names = {
   BADCOOKIE: "BADCOOKIE",
   BADSIG: "BADSIG",
 }
+let $transfer_types = {AXFR: 1, IXFR: 2, "252": 1, "251": 2}
+$ocsf._transfer_type = $transfer_types[$event.qtype_name?]? else $transfer_types[string($event.qtype?)]?
 $ocsf.answers = zip(move $event.answers?, move $event.TTLs?).map(x => {
   rdata: x.left.string(),
   ttl: int(count_seconds(x.right) if type_kind(x.right) == "duration" else x.right),
@@ -60,8 +70,12 @@ if $event.query? != null {
     hostname: move $event.query,
     type: move $event.qtype_name?,
   }
-  // qclass/qtype repeat the names already mapped above.
-  drop $event.qclass?, $event.qtype?
+  // Keep a numeric question type when Zeek supplied no mnemonic.
+  // For a combined transfer it describes the request, not the reply.
+  drop $event.qclass?
+  if $ocsf.query.type != null or ($ocsf._transfer_type != null and $ocsf.activity_id == 1) {
+    drop $event.qtype?
+  }
 }
 // OCSF 1.9 distinguishes the DNS transaction ID from a packet UID.
 $ocsf.transaction_id = move $event.trans_id?
@@ -75,13 +89,18 @@ $ocsf.flag_ids = [
 ].collect()
 drop $event.AA?, $event.TC?, $event.RD?, $event.RA?, $event.AD?, $event.CD?
 
-$ocsf.query_time = $ocsf.time
+// Without a query, the record's time is the time of the response.
+$ocsf.query_time = $ocsf.time if $ocsf.activity_id != 2 else null
 // Zeek measures a round-trip time only when it saw a response. Native JSON
 // stores it as seconds instead of a duration.
 if type_kind($event.rtt?) in ["int", "uint", "float"] {
   $event.rtt = $event.rtt.seconds()
 }
-$ocsf.response_time = $ocsf.time + (move $event.rtt?)
+if $ocsf.activity_id == 2 {
+  $ocsf.response_time = $ocsf.time
+} else {
+  $ocsf.response_time = $ocsf.time + (move $event.rtt?)
+}
 // Range bounds are exclusive. OCSF collapses the IANA unassigned and reserved
 // ranges into one identifier each, so the source keeps the original wire code.
 match $event.rcode? {
@@ -102,7 +121,37 @@ match $event.rcode? {
     drop $event.rcode?, $event.rcode_name?
   }
 }
-$ocsf.status = "Unknown"
-$ocsf.status_id = 0
+// The response code tells whether the server answered the query. Without a
+// response, the outcome is unknown.
+if $ocsf.rcode_id? == null {
+  $ocsf.status = "Unknown"
+  $ocsf.status_id = 0
+} else if $ocsf.rcode_id == 0 {
+  $ocsf.status = "Success"
+  $ocsf.status_id = 1
+} else {
+  $ocsf.status = "Failure"
+  $ocsf.status_id = 2
+}
 
-@name = "ocsf.dns_activity"
+if $ocsf._transfer_type != null {
+  @name = "ocsf.dns_zone_transfer_activity"
+  $ocsf.class_uid = 4015
+  // Zeek combines questions and replies in one transaction.
+  if $ocsf.activity_id == 1 {
+    $ocsf.transfer_type_id = $ocsf._transfer_type
+  } else {
+    $ocsf.activity_id = 4
+    $event.qtype_name = move $ocsf.query?.type?
+  }
+  $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
+  $ocsf.dns_zone = move $ocsf.query?.hostname?
+  $ocsf.records = move $ocsf.answers
+  $event.qclass_name = move $ocsf.query?.class?
+  $ocsf.start_time = move $ocsf.query_time
+  $ocsf.end_time = move $ocsf.response_time
+  drop $ocsf.query?, $ocsf.opcode_id, $ocsf.flag_ids
+} else {
+  @name = "ocsf.dns_activity"
+}
+drop $ocsf._transfer_type

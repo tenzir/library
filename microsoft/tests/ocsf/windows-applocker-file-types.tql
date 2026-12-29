@@ -1,0 +1,24 @@
+// AppLocker maps by its rule collection: an executable starts a process, a
+// DLL loads into the target process, a script runs in its interpreter, and a
+// Windows Installer file stays an application start. FileHash is an
+// Authenticode hash and maps as an Other hash named by the field.
+from_file f"{env("TENZIR_INPUTS")}/eid-8002.xml" {
+  read_all
+}
+win = data.parse_winlog()
+cases = [
+  {collection: "EXE", path: r"C:\Users\Public\Tools\example-report.exe"},
+  {collection: "DLL", path: r"C:\Users\Public\Tools\example-helper.dll"},
+  {collection: "SCRIPT", path: r"C:\Users\Public\Tools\example-cleanup.vbs"},
+  {collection: "MSI", path: r"C:\Users\Public\Tools\example-setup.msi"},
+]
+unroll cases
+win.UserData.RuleAndFileData.PolicyName = cases.collection
+win.UserData.RuleAndFileData.FullFilePath = cases.path
+win.UserData.RuleAndFileData.FilePath = cases.path
+win.UserData.RuleAndFileData.FileHash = "0A1B2C3D4E5F60718293A4B5C6D7E8F90A1B2C3D4E5F60718293A4B5C6D7E8F9"
+microsoft::windows::ocsf::normalize win
+this = ocsf_cast(this)
+select class_uid, activity_id, action_id, disposition_id,
+  process = process?, actor = actor?, module = module?, script = script?, application = application?
+sort class_uid

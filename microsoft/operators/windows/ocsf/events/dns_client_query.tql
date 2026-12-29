@@ -1,5 +1,10 @@
 ---
-description: DNS-Client 3008 (query completed) → OCSF DNS Activity (4003, Response)
+description: |
+  DNS-Client 3006 (query called) → OCSF DNS Activity (4003, Query), and 3008
+  (query completed) and 3020 (query response) → OCSF DNS Activity (4003,
+  Response). One lookup thus yields up to three DNS events, which their
+  activity tells apart: the query that a client calls, the response of the
+  network query, and the result that the client receives.
 args:
   positional:
     - name: windows
@@ -8,12 +13,17 @@ args:
     - name: ocsf
       description: The field that receives the OCSF event.
       type: field
+  named:
+    - name: activity_id
+      description: The DNS activity, 1 (Query) or 2 (Response).
+      type: int
+      default: 2
 ---
 
 @name = "ocsf.dns_activity"
 $ocsf.category_uid = 4
 $ocsf.class_uid = 4003
-$ocsf.activity_id = 2  // Response
+$ocsf.activity_id = $activity_id
 $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
 $ocsf.connection_info = {direction_id: 2}  // Outbound
 $ocsf.src_endpoint = {hostname: $ocsf.device.hostname}
@@ -35,10 +45,23 @@ $ocsf.query = {
   type: move $windows.EventData.QueryType?,
 }
 $ocsf.query.type = $record_types[$ocsf.query.type]? else $ocsf.query.type
-$ocsf.status_id = 1 if $windows.EventData.QueryStatus? == "0" else 2
-$ocsf.status_code = move $windows.EventData.QueryStatus?
-// QueryResults renders answers as a semicolon-separated list. Aliases appear
-// as "type: 5 name" and addresses as literals, IPv4 ones mapped into IPv6.
+// The completed query (3008) reports its result as QueryStatus, the network
+// response (3020) as Status. A query (3006) has no result yet.
+if $windows.EventData.QueryStatus? == null and $windows.EventData.Status? != null {
+  $windows.EventData.QueryStatus = move $windows.EventData.Status
+}
+if $activity_id == 2 {
+  microsoft::windows::ocsf::dns_status $windows, $ocsf
+  $ocsf.status_code = move $windows.EventData.QueryStatus?
+}
+// The network response (3020) names the process that called the query.
+if $windows.EventData.ClientPID? != null {
+  $ocsf.actor.process.pid = (move $windows.EventData.ClientPID).int()
+}
+// QueryResults renders answers as a semicolon-separated list. Records other
+// than addresses appear as "type: N name", such as "type: 5" for an alias or
+// "type: 6" for the authority of a name that does not exist, and addresses as
+// literals, IPv4 ones mapped into IPv6.
 if $windows.EventData.QueryResults? != null and $windows.EventData.QueryResults != "" {
   $ocsf.answers = ((move $windows.EventData.QueryResults)
     .split(";")
@@ -46,7 +69,8 @@ if $windows.EventData.QueryResults? != null and $windows.EventData.QueryResults 
     .where(x => x != "")
     .map(x => x.slice(begin=7) if x.starts_with("::ffff:") else x)
     .map(x => {
-      type: "CNAME" if x.starts_with("type:") else "AAAA" if x.search(":") else "A",
+      type: ($record_types[x.slice(begin=5).trim().split(" ")[0]]? else x.slice(begin=5).trim().split(" ")[0])
+        if x.starts_with("type:") else "AAAA" if x.search(":") else "A",
       rdata: x.split(" ")[-1]? if x.starts_with("type:") else x,
     }))
 }

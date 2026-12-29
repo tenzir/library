@@ -1,0 +1,21 @@
+// The mapping yields the same OCSF event whether the reader inferred types or
+// not. Each input line is parsed both ways and mapped; `unmapped` keeps what
+// the reader delivered and is not compared. `mismatched` counts the lines
+// whose two OCSF events differ. Inference damages text such as `0042` or
+// `1.10` beyond repair, so the input holds only text that survives it.
+from_file env("TENZIR_INPUT") {
+  read_lines
+}
+enumerate index
+mode = ["plain", "inferred"]
+unroll mode
+if mode == "inferred" {
+  zscaler = line.parse_kv(field_split="\t", value_split="=", infer_types=true)
+} else {
+  zscaler = line.parse_kv(field_split="\t", value_split="=")
+}
+zscaler::ocsf::map zscaler, ocsf
+ocsf = ocsf_cast(ocsf)
+drop ocsf.unmapped?
+summarize index, variants=distinct(ocsf.print_ndjson())
+summarize events=count(), mismatched=sum(1 if variants.length() > 1 else 0)

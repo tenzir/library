@@ -28,13 +28,20 @@ let $smb_activity_id = {
   FILE_OVERWRITE_IF: 6,
 }
 
-$ocsf.activity_id = $smb_activity_id[$event.smb.disposition?]? else 0
+// SMB Activity defines activities only for the dispositions of a create
+// request. Other commands, such as reads, writes, or session setups, are
+// activities without an ID, named after the command without the prefix of
+// its dialect, such as `CLOSE` for `SMB2_COMMAND_CLOSE`, as Zeek names them.
+// `command` keeps the full name.
+$ocsf.activity_id = $smb_activity_id[$event.smb.disposition?]? else (99 if $event.smb.command? != null else 0)
+if $ocsf.activity_id == 99 {
+  $ocsf.activity_name = $event.smb.command.replace_regex("^SMB[12]_COMMAND_", "")
+}
 
 $ocsf.category_uid = 4
 $ocsf.class_uid = 4006
 
-// Severity: informational for normal operations
-$ocsf.severity_id = 1
+$ocsf.severity_id = 0
 
 $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
 
@@ -48,8 +55,9 @@ if $event.smb.ntlmssp?.user? not in [null, ""] {
   $ocsf.metadata.profiles = ["host"]
   $ocsf.actor.user = {
     name: move $event.smb.ntlmssp.user,
-    domain: move $event.smb.ntlmssp.domain? if $event.smb.ntlmssp.domain? != "" else null,
+    domain: $event.smb.ntlmssp.domain? if $event.smb.ntlmssp.domain? != "" else null,
   }
+  drop $event.smb.ntlmssp.domain?
 }
 if $event.smb.ntlmssp?.host? != null {
   $ocsf.src_endpoint.hostname = move $event.smb.ntlmssp.host
@@ -65,40 +73,64 @@ if $event.smb.response?.native_os? not in [null, ""] {
 // --- OCSF: primary attributes -----------------
 
 $ocsf.command = move $event.smb.command?
-$ocsf.connection_info.session.uid = (move $event.smb.session_id?).string()
-$ocsf.tree_uid = (move $event.smb.tree_id?).string()
+// Suricata logs ID 0 before the server assigned a session or tree. The value
+// then keeps its original key.
+if $event.smb.session_id? != 0 {
+  $ocsf.connection_info.session.uid = (move $event.smb.session_id?).string()
+}
+if $event.smb.tree_id? != 0 {
+  $ocsf.tree_uid = (move $event.smb.tree_id?).string()
+}
 let $share_type_ids = {
   FILE: 1,
   PIPE: 2,
   PRINT: 3,
 }
 // Tree connects to IPC$ log the share as `named_pipe`. SMB1 logs no share
-// type for them, but the field itself identifies a pipe share.
+// type for them, but the field itself identifies a pipe share. Suricata logs
+// an empty share when it saw no tree connect; it then keeps its original key.
 $ocsf.share_type_id = $share_type_ids[move $event.smb.share_type?]? else (
-  2 if $event.smb.share? == null and $event.smb.named_pipe? != null else null
+  2 if $event.smb.share? in [null, ""] and $event.smb.named_pipe? != null else null
 )
-$ocsf.share = $event.smb.share? else move $event.smb.named_pipe?
+if $event.smb.share? not in [null, ""] {
+  $ocsf.share = $event.smb.share
+} else {
+  $ocsf.share = move $event.smb.named_pipe?
+}
 $ocsf.open_type = move $event.smb.access?
 
 if $event.smb.filename? != null or $event.smb.directory? != null {
   suricata::ocsf::map_smb_file $event, $ocsf
 }
-drop $event.smb.share?
+if $event.smb.share? != "" {
+  drop $event.smb.share?
+}
 
 $ocsf.status_code = move $event.smb.status_code?
 $ocsf.status_detail = move $event.smb.status?
-// STATUS_MORE_PROCESSING_REQUIRED asks the client to continue a session setup.
-match $ocsf.status_detail {
-  "STATUS_SUCCESS" => {
-    $ocsf.status_id = 1
-  }
-  "STATUS_MORE_PROCESSING_REQUIRED" | null => {
-    $ocsf.status_id = 0
-  }
-  _ => {
-    $ocsf.status_id = 2
-  }
-}
+// The severity bits of the NT status code (MS-ERREF 2.3) decide the outcome,
+// as in the Zeek mapping:
+// - Success, such as `STATUS_SUCCESS`: Success.
+// - Informational and warning, such as `STATUS_NO_MORE_FILES` at the end of a
+//   directory listing: Unknown.
+// - Error, such as `STATUS_ACCESS_DENIED`: Failure. SMB1 DOS errors, whose
+//   names lack the `STATUS_` prefix, are errors too.
+// `STATUS_MORE_PROCESSING_REQUIRED` asks the client to continue a session
+// setup and `STATUS_PENDING` to wait for an asynchronous response, so both
+// are Unknown.
+$event._code = int($ocsf.status_code?.replace("0x", ""), base=16)
+$ocsf.status_id = 0 if (
+  $ocsf.status_detail? in [null, "STATUS_MORE_PROCESSING_REQUIRED", "STATUS_PENDING"]
+) else (
+  (1 if $ocsf.status_detail == "STATUS_SUCCESS" else 2) if $event._code == null else (
+    1 if $event._code == 0 else (
+      2 if not $ocsf.status_detail.starts_with("STATUS_") else (
+        1 if $event._code < 1073741824 else (2 if $event._code >= 3221225472 else 0)
+      )
+    )
+  )
+)
+drop $event._code
 
 // --- Finalize ---------------------------------
 

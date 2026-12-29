@@ -156,6 +156,25 @@ if $agentmetry.tool?.result? != null {
   }
 }
 
+// Record the capability before class-specific mappings consume the call ID.
+if $agentmetry.tool?.name? != null {
+  $ocsf.ai_capability = {
+    name: $agentmetry.tool.name,
+    type_id: 1,
+    transaction_uid: $agentmetry.tool.invocation?.id?,
+  }
+  if $agentmetry.tool.server? not in [null, "shell", $agentmetry.agent?.name?] {
+    $ocsf.ai_capability.source_id = 1
+    $ocsf.ai_capability.service = {name: $agentmetry.tool.server}
+  } else if $agentmetry.tool.server? != null {
+    $ocsf.ai_capability.source_id = 3
+  }
+}
+// Inferred outcomes do not establish that a permission check occurred.
+if $ocsf._result in ["approved", "rejected", "denied"] {
+  $ocsf.ai_status.permission_result_id = 1 if $ocsf._result == "approved" else 2
+}
+
 if $ocsf._tool in $shell_tools {
   agentmetry::ocsf::events::process_activity $agentmetry, $ocsf
 } else if $ocsf._path != null and $ocsf._file_activity != null {

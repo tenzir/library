@@ -1,0 +1,82 @@
+---
+description: >-
+  Repeats a short recording on the current timeline and emits its events when
+  they are due. Replaces `time` and adds the number of the cycle, the time shift,
+  and the salt for identifiers in `replay`.
+args:
+  named:
+    - name: max_events
+      type: int
+      default: 20000
+      description: Fail for longer recordings, which would take too much memory.
+    - name: speed
+      type: float
+      default: 1.0
+      description: Multiplier on the replay rate.
+    - name: start
+      type: time
+      default: null
+      description: Start of the first cycle in the past, by default now. Records before now come at once.
+    - name: cycles
+      type: int
+      default: null
+      description: Number of cycles to replay. Endless by default.
+---
+
+assert time != null, message="demo::replay: record without time"
+strict {
+  enumerate n
+  assert n < $max_events, message="demo::replay: more than max_events records; use timeshift and delay instead"
+  drop n
+}
+
+// Measure one cycle. The last record leaves room for one average gap.
+this = {event: this, name: @name, recorded: time}
+sort recorded
+summarize rows=collect(this), count=count(), first=first(recorded), last=last(recorded)
+// The replay begins when the recording is complete, not while it loads.
+begin = now()
+period = ((last - first) * (count / (count - 1)) if last > first else 1s) / $speed
+// A pause every second lets the gate below wait for distant records.
+strict {
+  assert period <= 1d, message="demo::replay: cycle of more than a day; use timeshift and delay instead"
+}
+pauses = "".pad_start(int(period / 1s), ",").split(",").map(x => {event: null, name: null, recorded: null})
+rows = [...rows, ...pauses]
+total = rows.length()
+drop pauses
+unroll rows
+enumerate n
+recorded = rows.recorded if rows.recorded != null else first + (n - count) * 1s * $speed
+offset = (recorded - first) / $speed
+this = {...rows, recorded: recorded, offset: offset, count: total, period: period, begin: begin}
+sort offset
+
+// Repeat the cycle and place every record on the current timeline.
+if $cycles == null {
+  repeat
+} else {
+  repeat ($cycles else 1)
+}
+enumerate n
+cycle = int(floor(n / count))
+cycle_start = ($start if $start != null else begin) + cycle * period
+shift = cycle_start + offset - recorded
+// Whole seconds keep the order of timestamps with different precision.
+shift = shift.floor(1s) if $speed == 1.0 else shift
+_due = recorded + shift
+
+// Emit the records within about a second after they are due: records and pauses
+// that aren't use up the budget of a window. In contrast to `delay`, `throttle`
+// ends its wait on a stop. It then passes on what waits, which is dropped here.
+batch 1
+throttle rate=1, window=1s, weight=(1 if _due + 1s > now() else 0)
+where event != null and _due < now() + 2s
+this = {
+  ...event,
+  time: recorded + shift,
+  replay: {cycle: cycle, shift: shift, salt: cycle_start.string()},
+  _name: name,
+}
+@name = _name
+drop _name

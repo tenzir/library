@@ -18,18 +18,20 @@ $ocsf = {
   category_uid: 0,
   class_uid: 0,
   activity_id: 0,
-  severity_id: paloalto::$severity_ids[$event.severity?]? else 1,
+  // Log types without a severity column, such as Traffic, Decryption, and
+  // Config, state no severity.
+  severity_id: paloalto::$severity_ids[$event.severity?]? else 0,
   type_uid: 0,
   status_id: 0,
   message: move $event.description?,
   metadata: {
-    version: "1.9.0",
+    version: "1.10.0",
     log_name: "PAN-OS",
     log_provider: "Palo Alto Networks",
     log_source: "PAN-OS Syslog",
     // The high-resolution timestamp is when the management plane received
     // the record, like the receive time, but with milliseconds and offset.
-    logged_time: $event.high_resolution_timestamp? else $event.high_res_timestamp? else $event.receive_time?,
+    received_time: $event.high_resolution_timestamp? else $event.high_res_timestamp? else $event.receive_time?,
     sequence: int(move $event.sequence_number?),
     product: {
       name: "PAN-OS",
@@ -39,6 +41,12 @@ $ocsf = {
   },
 }
 
+// PAN-OS counts the identical records that it combined into this one. OCSF
+// sets `count` only for such an aggregate, so a single record keeps its
+// repeat count of 1 in `unmapped`.
+if int($event.repeat_count?) > 1 {
+  $ocsf.count = int(move $event.repeat_count)
+}
 // PAN-OS numbers the records of each log type per device, so the serial
 // number, log type, and sequence number identify a record.
 $ocsf._log_type = $event.type? else $event.threat_content_type?

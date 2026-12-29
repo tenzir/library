@@ -1,5 +1,5 @@
 ---
-description: Maps threatfox rows to OCSF 1.9 OSINT Inventory Info.
+description: Maps threatfox rows to OCSF 1.10 OSINT Inventory Info.
 args:
   positional:
     - name: event
@@ -24,7 +24,7 @@ let $type_ids = {
 $ocsf = {
   activity_id: 2,
   actor: {
-    app_name: "Tenzir",
+    application: {name: "Tenzir"},
   },
   category_uid: 5,
   class_uid: 5021,
@@ -33,7 +33,7 @@ $ocsf = {
       name: "ThreatFox",
       vendor_name: "abuse.ch",
     },
-    version: "1.9.0",
+    version: "1.10.0",
   },
   osint: {
     category: move $event.threat_type?,
@@ -41,7 +41,7 @@ $ocsf = {
     creator: {
       name: move $event.reporter?,
     },
-    created_time: $event.first_seen?,
+    created_time: time($event.first_seen?),
     desc: move $event.threat_type_desc?,
     labels: move $event.tags?,
     modified_time: time(move $event.last_seen),
@@ -51,8 +51,8 @@ $ocsf = {
     value: move $event.ioc,
     vendor_name: "abuse.ch",
   },
-  severity_id: 1,
-  time: $event.first_seen? else now(),
+  severity_id: 0,
+  time: time($event.first_seen?) else now(),
   type_uid: 502102,
 }
 
@@ -73,9 +73,15 @@ drop $event.confidence_level?
 if $event.malware_printable? != null or $event.malware? != null {
   $ocsf.osint.malware = [{
     classification_ids: [0],
-    name: move $event.malware_printable? else move $event.malware?,
+    name: $event.malware_printable? else $event.malware?,
     provider: "ThreatFox",
   }]
+  // The Malpedia name stays in `unmapped` when the printable name wins.
+  if $event.malware_printable? != null {
+    drop $event.malware_printable
+  } else {
+    drop $event.malware?
+  }
 }
 
 $ocsf.osint.references = [

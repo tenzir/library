@@ -1,0 +1,28 @@
+---
+description: >-
+  Map the FortiGate `action` of a UTM log to OCSF disposition_id and
+  action_id. An action outside the known vocabulary becomes action_id and
+  disposition_id 99 with the value in `action` and `disposition`. In activity classes, a denied action sets
+  status_id to Failure.
+args:
+  named:
+    - name: event
+      description: The field that holds the event to map.
+      type: field
+---
+
+if $event.fortinet.action? != null {
+  if fortinet::$dispositions[$event.fortinet.action]? != null {
+    $event.ocsf.disposition_id = fortinet::$dispositions[$event.fortinet.action].disposition_id
+    $event.ocsf.action_id = fortinet::$dispositions[move $event.fortinet.action].action_id
+  } else {
+    $event.ocsf.action_id = 99
+    $event.ocsf.action = $event.fortinet.action
+    $event.ocsf.disposition_id = 99
+    $event.ocsf.disposition = move $event.fortinet.action
+  }
+  // A stopped activity failed. Findings keep `status_id` for their lifecycle.
+  if $event.ocsf.category_uid != 2 and $event.ocsf.action_id? == 2 {
+    $event.ocsf.status_id = 2
+  }
+}

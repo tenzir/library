@@ -54,7 +54,7 @@ with TemporaryDirectory() as directory:
     source = root / "rules.ndjson"
     source.write_text("".join(json.dumps(record) + "\n" for record in records))
     routing = routing.replace("/var/lib/tenzir/truepattern/rules/", f"{root}/output/")
-    body = f'from_file "{source}" {{ read_ndjson }}\n' + routing
+    body = f'from_file "{source}" {{ read_ndjson infer_types=true }}\n' + routing
     executor = Executor.from_env(os.environ)
     # A second poll must create new files rather than overwrite the first poll.
     for run in range(1, 3):

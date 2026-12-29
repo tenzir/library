@@ -1,0 +1,183 @@
+---
+description: |
+  Zeek smb_cmd.log → OCSF SMB Activity.
+args:
+  positional:
+    - name: event
+      description: The field that holds the event to map.
+      type: field
+    - name: ocsf
+      description: The OCSF output field.
+      type: field
+---
+
+zeek::ocsf::map_network $event, $ocsf
+
+// --- OCSF: classification attributes ----------
+
+// SMB Activity defines activities only for the dispositions of a create
+// request. Like in smb_files.log, a create that opens the referenced file is
+// File Open, and every other command keeps its name, such as `CLOSE`.
+if (
+  $event.command? == "CREATE"
+  and ($event.referenced_file?.action? else "").ends_with("_OPEN")
+) {
+  $ocsf.activity_id = 2
+} else if $event.command? != null {
+  $ocsf.activity_id = 99
+  $ocsf.activity_name = $event.command
+} else {
+  $ocsf.activity_id = 0
+}
+$ocsf.class_uid = 4006
+$ocsf.severity_id = 0
+$ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
+
+// --- OCSF: context attributes -----------------
+
+$ocsf.metadata.log_name = "smb_cmd.log"
+
+// --- OCSF: primary attributes -----------------
+
+$ocsf.connection_info.protocol_name = "tcp"
+$ocsf.connection_info.protocol_num = 6
+
+// Zeek logs commands such as `CREATE`, with an optional sub command such as
+// `TRANSACTION2` operations.
+$ocsf.command = move $event.command?
+// Zeek names the NT status of the response, such as `ACCESS_DENIED`, after
+// its table in `base/protocols/smb/const-nt-status.zeek`, or writes
+// `unknown-<code>` for a code without a name. The severity bits of the code
+// (MS-ERREF 2.3) decide the outcome, as in the Suricata mapping:
+// - Success, such as `SUCCESS`: Success.
+// - Informational and warning, such as `NO_MORE_FILES` at the end of a
+//   directory listing: Unknown.
+// - Error, such as `ACCESS_DENIED`: Failure. SMB1 DOS errors, such as
+//   `badfile`, are errors too.
+// `MORE_PROCESSING_REQUIRED` asks the client to continue a session setup and
+// `PENDING` to wait for an asynchronous response, so both are Unknown.
+let $success_statuses = [
+  "SUCCESS",
+  "ABANDONED", "ABANDONED_WAIT_63", "ALERTED", "BUFFER_ALL_ZEROS",
+  "CACHE_PAGE_LOCKED", "CRASH_DUMP", "DBG_CONTINUE", "DBG_EXCEPTION_HANDLED",
+  "DS_MEMBERSHIP_EVALUATED_LOCALLY", "FILE_LOCKED_WITH_ONLY_READERS",
+  "FILE_LOCKED_WITH_WRITERS", "FLT_IO_COMPLETE",
+  "FSFILTER_OP_COMPLETED_SUCCESSFULLY", "INTERRUPT_STILL_CONNECTED",
+  "INTERRUPT_VECTOR_ALREADY_CONNECTED", "MORE_ENTRIES",
+  "NOTHING_TO_TERMINATE", "NOTIFY_CLEANUP", "NOTIFY_ENUM_DIR",
+  "NOT_ALL_ASSIGNED", "NO_QUOTAS_FOR_ACCOUNT", "OPLOCK_BREAK_IN_PROGRESS",
+  "PAGE_FAULT_COPY_ON_WRITE", "PAGE_FAULT_DEMAND_ZERO",
+  "PAGE_FAULT_GUARD_PAGE", "PAGE_FAULT_PAGING_FILE", "PAGE_FAULT_TRANSITION",
+  "PRIMARY_TRANSPORT_CONNECT_FAILED", "PROCESS_CLONED", "PROCESS_IN_JOB",
+  "PROCESS_NOT_IN_JOB", "REPARSE", "REPARSE_OBJECT",
+  "RESOURCEMANAGER_READ_ONLY", "RESOURCE_REQUIREMENTS_CHANGED",
+  "RXACT_COMMITTED", "SOME_NOT_MAPPED", "TIMEOUT", "TRANSLATION_COMPLETE",
+  "USER_APC", "VOLSNAP_HIBERNATE_READY", "VOLUME_MOUNTED", "WAIT_1", "WAIT_2",
+  "WAIT_3", "WAIT_63", "WAIT_FOR_OPLOCK"
+]
+let $open_statuses = [
+  "MORE_PROCESSING_REQUIRED", "PENDING",
+  "ABANDON_HIBERFILE", "ACCESS_AUDIT_BY_POLICY", "ALPC_CHECK_COMPLETION_LIST",
+  "ALREADY_DISCONNECTED", "ALREADY_WIN32", "ARBITRATION_UNHANDLED",
+  "BAD_CURRENT_DIRECTORY", "BEGINNING_OF_MEDIA", "BIZRULES_NOT_ENABLED",
+  "BREAKPOINT", "BUFFER_OVERFLOW", "BUS_RESET",
+  "CANT_RECOVER_WITH_HANDLE_OPEN", "CARDBUS_NOT_SUPPORTED",
+  "CHECKING_FILE_SYSTEM", "CLEANER_CARTRIDGE_INSTALLED",
+  "CLUSTER_NETWORK_ALREADY_OFFLINE", "CLUSTER_NETWORK_ALREADY_ONLINE",
+  "CLUSTER_NODE_ALREADY_DOWN", "CLUSTER_NODE_ALREADY_MEMBER",
+  "CLUSTER_NODE_ALREADY_UP", "COULD_NOT_RESIZE_LOG", "CTX_CDM_CONNECT",
+  "CTX_CDM_DISCONNECT", "DATATYPE_MISALIGNMENT", "DATA_LOST_REPAIR",
+  "DBG_COMMAND_EXCEPTION", "DBG_CONTROL_BREAK", "DBG_CONTROL_C",
+  "DBG_PRINTEXCEPTION_C", "DBG_REPLY_LATER", "DBG_RIPEXCEPTION",
+  "DBG_TERMINATE_PROCESS", "DBG_TERMINATE_THREAD",
+  "DBG_UNABLE_TO_PROVIDE_HANDLE", "DEVICE_BUSY", "DEVICE_DOOR_OPEN",
+  "DEVICE_OFF_LINE", "DEVICE_PAPER_EMPTY", "DEVICE_POWERED_OFF",
+  "DEVICE_REQUIRES_CLEANING", "DLL_MIGHT_BE_INCOMPATIBLE",
+  "DLL_MIGHT_BE_INSECURE", "DS_SHUTTING_DOWN", "EA_LIST_INCONSISTENT",
+  "END_OF_MEDIA", "EVENT_DONE", "EVENT_PENDING", "EXTRANEOUS_INFORMATION",
+  "FATAL_APP_EXIT", "FILEMARK_DETECTED", "FIRMWARE_UPDATED",
+  "FLT_BUFFER_TOO_SMALL", "FT_READ_RECOVERY_FROM_BACKUP", "FT_WRITE_RECOVERY",
+  "FVE_PARTIAL_METADATA", "FVE_TRANSIENT_STATE", "GRAPHICS_DATASET_IS_EMPTY",
+  "GRAPHICS_DRIVER_MISMATCH", "GRAPHICS_LEADLINK_START_DEFERRED",
+  "GRAPHICS_MODE_NOT_PINNED", "GRAPHICS_NO_MORE_ELEMENTS_IN_DATASET",
+  "GRAPHICS_NO_PREFERRED_MODE", "GRAPHICS_PARTIAL_DATA_POPULATED",
+  "GRAPHICS_PATH_CONTENT_GEOMETRY_TRANSFORMATION_NOT_PINNED",
+  "GRAPHICS_POLLING_TOO_FREQUENTLY", "GRAPHICS_START_DEFERRED",
+  "GRAPHICS_UNKNOWN_CHILD_STATUS", "GUARD_PAGE_VIOLATION",
+  "GUID_SUBSTITUTION_MADE", "HANDLES_CLOSED", "HIBERNATED",
+  "IMAGE_MACHINE_TYPE_MISMATCH", "IMAGE_MACHINE_TYPE_MISMATCH_EXE",
+  "IMAGE_NOT_AT_BASE", "INVALID_EA_FLAG", "INVALID_EA_NAME",
+  "LOCAL_USER_SESSION_KEY", "LOG_HARD_ERROR", "LOG_NO_RESTART", "LONGJUMP",
+  "MEDIA_CHANGED", "MEDIA_CHECK", "MESSAGE_RETRIEVED",
+  "MP_PROCESSOR_MISMATCH", "NDIS_INDICATION_REQUIRED", "NO_DATA_DETECTED",
+  "NO_INHERITANCE", "NO_MORE_EAS", "NO_MORE_ENTRIES", "NO_MORE_FILES",
+  "NO_TXF_METADATA", "NO_YIELD_PERFORMED", "NULL_LM_PASSWORD",
+  "OBJECT_NAME_EXISTS", "PARTIAL_COPY", "PLUGPLAY_QUERY_VETOED",
+  "PREDEFINED_HANDLE", "RECEIVE_EXPEDITED", "RECEIVE_PARTIAL",
+  "RECEIVE_PARTIAL_EXPEDITED", "RECOVERY_NOT_NEEDED",
+  "REDIRECTOR_HAS_OPEN_HANDLES", "REGISTRY_HIVE_RECOVERED",
+  "REGISTRY_RECOVERED", "RESUME_HIBERNATION", "RM_ALREADY_STARTED",
+  "RPC_NT_SEND_INCOMPLETE", "RPC_NT_UUID_LOCAL_ONLY",
+  "RXACT_COMMIT_NECESSARY", "RXACT_STATE_CREATED", "SEGMENT_NOTIFICATION",
+  "SERIAL_COUNTER_TIMEOUT", "SERIAL_MORE_WRITES", "SERVER_HAS_OPEN_HANDLES",
+  "SERVICE_NOTIFICATION", "SETMARK_DETECTED", "SINGLE_STEP",
+  "STOPPED_ON_SYMLINK", "SXS_RELEASE_ACTIVATION_CONTEXT",
+  "SYSTEM_POWERSTATE_COMPLEX_TRANSITION", "SYSTEM_POWERSTATE_TRANSITION",
+  "THREAD_WAS_SUSPENDED", "TIMER_RESUME_IGNORED",
+  "TRANSACTION_SCOPE_CALLBACKS_NOT_SET", "TXF_METADATA_ALREADY_PRESENT",
+  "UNWIND_CONSOLIDATE", "VERIFY_REQUIRED",
+  "VIDEO_DRIVER_DEBUG_REPORT_REQUEST",
+  "VIDEO_HUNG_DISPLAY_DRIVER_THREAD_RECOVERED", "WAKE_SYSTEM",
+  "WAKE_SYSTEM_DEBUGGER", "WAS_LOCKED", "WAS_UNLOCKED",
+  "WORKING_SET_LIMIT_RANGE", "WX86_BREAKPOINT", "WX86_CONTINUE",
+  "WX86_CREATEWX86TIB", "WX86_EXCEPTION_CHAIN", "WX86_EXCEPTION_CONTINUE",
+  "WX86_EXCEPTION_LASTCHANCE", "WX86_SINGLE_STEP", "WX86_UNSIMULATE"
+]
+$event._code = int($event.status.slice(begin=8)) if $event.status?.starts_with("unknown-") else null
+$ocsf.status_id = 0 if $event.status? == null else (
+  1 if $event.status in $success_statuses else (
+    0 if $event.status in $open_statuses else (
+      2 if $event._code == null else (
+        1 if $event._code < 1073741824 else (2 if $event._code >= 3221225472 else 0)
+      )
+    )
+  )
+)
+$ocsf.status = ["Unknown", "Success", "Failure"][$ocsf.status_id]
+drop $event._code
+$ocsf.status_code = move $event.status?
+$ocsf.share = move $event.tree?
+// Zeek names the service of the tree as the server announces it.
+let $share_types = {
+  "A:": {share_type_id: 1, share_type: "File"},
+  IPC: {share_type_id: 2, share_type: "Pipe"},
+  "LPT1:": {share_type_id: 3, share_type: "Print"},
+}
+if $share_types[$event.tree_service?]? != null {
+  $ocsf = {...$ocsf, ...$share_types[$event.tree_service]}
+  drop $event.tree_service
+}
+// The file that a command refers to has a name within the share in `name`,
+// and the share path in `path`. Its other details keep their original keys.
+// Without a share path, the share root has no name to report.
+if (
+  $event.referenced_file?.name? != null
+  and ($event.referenced_file.name != "<share_root>" or $event.referenced_file.path? != null)
+) {
+  $ocsf.file = {
+    name: $event.referenced_file.name.file_name(),
+    type_id: 6 if $ocsf.share_type_id? == 2 else 1,
+    path: $event.referenced_file.path? + "\\" + $event.referenced_file.name,
+    size: move $event.referenced_file.size?,
+    uid: move $event.referenced_file.fuid?,
+  }
+  // The pseudo name `<share_root>` denotes the share folder itself.
+  if $event.referenced_file.name == "<share_root>" {
+    $ocsf.file.name = $event.referenced_file.path.file_name()
+    $ocsf.file.type_id = 2
+    $ocsf.file.path = $event.referenced_file.path
+  }
+  drop $event.referenced_file.name, $event.referenced_file.path?
+}
+
+@name = "ocsf.smb_activity"

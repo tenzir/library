@@ -1,0 +1,42 @@
+---
+description: Maps Windows Kerberos pre-authentication and ticket encryption details.
+args:
+  positional:
+    - name: data
+      type: field
+      description: The event data of Security event 4768, 4769, or 4771.
+    - name: token
+      type: field
+      description: The authentication token to extend.
+---
+
+// PA-DATA type numbers differ from the normalized pre-authentication IDs.
+// Both the old and current PKINIT request/reply pairs use public keys.
+let $methods = {"0": 1, "2": 2, "14": 3, "15": 3, "16": 3, "17": 3, "138": 4}
+if $data.PreAuthType? not in [null, "", "-"] {
+  $token.preauth_type_id = $methods[string($data.PreAuthType)]? else 99
+  if $token.preauth_type_id == 99 {
+    $token.preauth_type = string($data.PreAuthType)
+  }
+  drop $data.PreAuthType
+}
+
+// Preserve the Windows etype as well as its algorithm family. A ticket
+// and the session key it contains may use different algorithms.
+let $algorithms = {
+  "0x1": 1, "0x3": 1, "0x10": 2,
+  "0x11": 3, "0x12": 3, "0x13": 3, "0x14": 3,
+  "0x17": 7, "0x18": 7,
+}
+if $algorithms[string($data.TicketEncryptionType?).to_lower()]? != null {
+  $token.encryption_details = {
+    algorithm_id: $algorithms[string($data.TicketEncryptionType).to_lower()],
+    type: string(move $data.TicketEncryptionType),
+  }
+}
+if $algorithms[string($data.SessionKeyEncryptionType?).to_lower()]? != null {
+  $token.session_key_encryption_details = {
+    algorithm_id: $algorithms[string($data.SessionKeyEncryptionType).to_lower()],
+    type: string(move $data.SessionKeyEncryptionType),
+  }
+}
