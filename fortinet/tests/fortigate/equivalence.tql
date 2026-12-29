@@ -1,0 +1,22 @@
+// The mapping yields the same OCSF event whether `parse_kv` inferred types or
+// not. Each input line is parsed both ways and mapped; `unmapped` keeps what
+// the reader delivered and is not compared. `mismatched` counts the lines
+// whose two OCSF events differ. Inference drops the leading zeros of log IDs
+// beyond repair, so `metadata.original_event_uid` is not compared either, and
+// the input holds no log whose OCSF class depends on its log ID.
+from_file env("TENZIR_INPUT") {
+  read_lines
+}
+enumerate index
+mode = ["plain", "inferred"]
+unroll mode
+if mode == "inferred" {
+  fortinet = line.parse_kv(infer_types=true)
+} else {
+  fortinet = line.parse_kv()
+}
+fortinet::fortigate::ocsf::map fortinet, ocsf
+ocsf = ocsf_cast(ocsf)
+drop ocsf.unmapped?, ocsf.metadata.processed_time, ocsf.metadata.original_event_uid
+summarize index, variants=distinct(ocsf.print_ndjson())
+summarize events=count(), mismatched=sum(1 if variants.length() > 1 else 0)

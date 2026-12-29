@@ -1,5 +1,5 @@
 ---
-description: Maps OCSF Account Change events to Microsoft Sentinel ASIM UserManagement events.
+description: Maps OCSF User Management and legacy Account Change events to Microsoft Sentinel ASIM UserManagement events.
 args:
   named:
     - name: event
@@ -9,7 +9,7 @@ args:
 
 $event = {...$event, ocsf: $event, asim: {}}
 
-assert $event.ocsf.class_uid == 3001
+assert $event.ocsf.class_uid in [3001, 3007]
 
 microsoft::asim::ocsf::common event=$event
 
@@ -17,7 +17,7 @@ microsoft::asim::ocsf::common event=$event
 $event.asim.EventSchema = "UserManagement"
 $event.asim.EventSchemaVersion = "0.1.2"
 $event.asim.EventSeverity = $event.asim.EventSeverity? else "Informational"
-$event.asim.ActorUsername = $event.ocsf.actor?.user?.email_addr? else $event.ocsf.actor?.user?.name? else $event.ocsf.actor?.user?.uid? else $event.ocsf.actor?.app_name? else $event.ocsf.actor?.app_uid?
+$event.asim.ActorUsername = $event.ocsf.actor?.user?.email_addr? else $event.ocsf.actor?.user?.name? else $event.ocsf.actor?.user?.uid? else $event.ocsf.actor?.application?.name? else $event.ocsf.actor?.app_name? else $event.ocsf.actor?.application?.uid? else $event.ocsf.actor?.app_uid?
 if $event.ocsf.actor?.user?.domain? != null and $event.ocsf.actor?.user?.name? != null {
   $event.asim.ActorUsername = f"{$event.ocsf.actor.user.domain}\\{$event.ocsf.actor.user.name}"
   $event.asim.ActorUsernameType = "Windows"
@@ -25,7 +25,7 @@ if $event.ocsf.actor?.user?.domain? != null and $event.ocsf.actor?.user?.name? !
 $event.asim.ActorUserId = $event.ocsf.actor?.user?.uid?
 $event.asim.ActorUserIdType = "SID" if $event.asim.ActorUserId?.starts_with("S-") == true
 
-match $event.ocsf.activity_name {
+match $event.ocsf.activity_name? {
   "Create" => { $event.asim.EventType = "UserCreated"}
   "Delete" => { $event.asim.EventType = "UserDeleted"}
   "Update" => { $event.asim.EventType = "UserModified"}

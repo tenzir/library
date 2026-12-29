@@ -1,0 +1,25 @@
+// Windows Event XML reports the Remote Desktop settings of a 4624 logon and
+// the failure reason of a 4625 logon as message-table tokens, which Winlogbeat
+// renders as text. Both must yield the text.
+from_file f"{env("TENZIR_INPUTS")}/eid-4624.xml" {
+  read_all
+}
+windows = data.parse_winlog()
+windows.EventData.LogonType = "10"
+windows.EventData.RestrictedAdminMode = "%%1843"
+windows.EventData.RemoteCredentialGuard = "%%1842"
+failed = windows
+failed.System.EventID = "4625"
+failed.EventData = {
+  ...failed.EventData,
+  Status: "0xC000006E",
+  SubStatus: "0xC0000072",
+  FailureReason: "%%2310",
+}
+cases = [windows, failed]
+unroll cases
+microsoft::windows::ocsf::normalize cases
+select event_code = metadata.event_code,
+  status_detail = status_detail?,
+  restricted_admin_mode = unmapped.EventData.RestrictedAdminMode?,
+  remote_credential_guard = unmapped.EventData.RemoteCredentialGuard?

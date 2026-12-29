@@ -10,6 +10,21 @@ args:
       description: The destination OCSF event.
 ---
 
+if "ai_operation" in ($ocsf.metadata.profiles? else []) {
+  if $codex.tool_name? not in [null, ""] {
+    $ocsf.ai_capability = {
+      name: $codex.api_operation? else $codex.tool_name,
+      type_id: 1,
+      source_id: 1 if $codex.api_service? not in [null, "web"] else null,
+      service: $ocsf.api?.service?,
+      transaction_uid: $ocsf._mapping.tool_use_id,
+    }
+  }
+  if $ocsf._mapping.decision_status_id != null {
+    $ocsf.ai_status.permission_result_id = $ocsf._mapping.decision_status_id
+  }
+}
+
 if $ocsf._mapping.decision_status_id != null {
   // A decision without a named decider must not imply that a rule fired, so
   // its disposition stays `Unknown` and no `policy` is attached.
@@ -28,7 +43,8 @@ if $ocsf._mapping.decision_status_id != null {
   $ocsf.metadata.profiles = [...($ocsf.metadata.profiles? else []), "security_control"]
 }
 
-$codex.tool_name = $codex.tool_name? if $ocsf.class_uid == 0 else null
+// Process and Script Activity have no attribute for the tool name.
+$codex.tool_name = $codex.tool_name? if $ocsf.class_uid in [0, 1007, 1009] else null
 $codex.model = $codex.model? if $ocsf.class_uid == 0 else null
 drop $codex.scope?
 $codex.resource = {
@@ -81,7 +97,7 @@ drop $codex.event_name?,
      $codex.file_path?,
      $codex.file_name?,
      $codex.file_operation?,
-     $codex.process_name?,
+     $codex.tool_kind?,
      $codex.command?,
      $codex.command_exit_code?,
      $codex.command_running?,

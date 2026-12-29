@@ -1,0 +1,24 @@
+// One DNS lookup yields up to three DNS Activity events, which their activity
+// tells apart: the query that the client calls (3006), the response to the
+// network query (3020), and the result that the client receives (3008).
+// Answers keep their record type, such as the authority (SOA) of a name that
+// does not exist.
+let $events = [
+  "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-DNS-Client' Guid='{1c95126e-7eea-49a9-a3fe-a378b03ddb4d}'/><EventID>3006</EventID><Version>0</Version><Level>4</Level><Task>0</Task><Opcode>0</Opcode><Keywords>0x8000000000000000</Keywords><TimeCreated SystemTime='2026-03-02T10:20:31.1000000Z'/><EventRecordID>7201</EventRecordID><Correlation/><Execution ProcessID='2412' ThreadID='3120'/><Channel>Microsoft-Windows-DNS-Client/Operational</Channel><Computer>ws07.example.com</Computer><Security UserID='S-1-5-20'/></System><EventData><Data Name='QueryName'>intranet.example.com</Data><Data Name='QueryType'>1</Data><Data Name='QueryOptions'>140737488355328</Data><Data Name='ServerList'></Data><Data Name='IsNetworkQuery'>0</Data><Data Name='NetworkQueryIndex'>0</Data><Data Name='InterfaceIndex'>0</Data><Data Name='IsAsyncQuery'>0</Data></EventData></Event>",
+  "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-DNS-Client' Guid='{1c95126e-7eea-49a9-a3fe-a378b03ddb4d}'/><EventID>3020</EventID><Version>2</Version><Level>4</Level><Task>0</Task><Opcode>0</Opcode><Keywords>0x8000000000000000</Keywords><TimeCreated SystemTime='2026-03-02T10:20:32.1000000Z'/><EventRecordID>7202</EventRecordID><Correlation/><Execution ProcessID='2412' ThreadID='3120'/><Channel>Microsoft-Windows-DNS-Client/Operational</Channel><Computer>ws07.example.com</Computer><Security UserID='S-1-5-20'/></System><EventData><Data Name='QueryName'>intranet.example.com</Data><Data Name='QueryType'>1</Data><Data Name='NetworkIndex'>0</Data><Data Name='InterfaceIndex'>12</Data><Data Name='Status'>0</Data><Data Name='QueryResults'>type:  5 web.example.com;::ffff:192.0.2.80;</Data><Data Name='ClientPID'>4188</Data><Data Name='QueryBlob'>0x1f2e3d4c5b0</Data></EventData></Event>",
+  "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-DNS-Client' Guid='{1c95126e-7eea-49a9-a3fe-a378b03ddb4d}'/><EventID>3008</EventID><Version>0</Version><Level>4</Level><Task>0</Task><Opcode>0</Opcode><Keywords>0x8000000000000000</Keywords><TimeCreated SystemTime='2026-03-02T10:20:33.1000000Z'/><EventRecordID>7203</EventRecordID><Correlation/><Execution ProcessID='2412' ThreadID='3120'/><Channel>Microsoft-Windows-DNS-Client/Operational</Channel><Computer>ws07.example.com</Computer><Security UserID='S-1-5-20'/></System><EventData><Data Name='QueryName'>intranet.example.com</Data><Data Name='QueryType'>1</Data><Data Name='QueryOptions'>140737488355328</Data><Data Name='QueryStatus'>0</Data><Data Name='QueryResults'>type:  5 web.example.com;::ffff:192.0.2.80;</Data></EventData></Event>",
+  "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-DNS-Client' Guid='{1c95126e-7eea-49a9-a3fe-a378b03ddb4d}'/><EventID>3020</EventID><Version>2</Version><Level>4</Level><Task>0</Task><Opcode>0</Opcode><Keywords>0x8000000000000000</Keywords><TimeCreated SystemTime='2026-03-02T10:20:34.1000000Z'/><EventRecordID>7204</EventRecordID><Correlation/><Execution ProcessID='2412' ThreadID='3120'/><Channel>Microsoft-Windows-DNS-Client/Operational</Channel><Computer>ws07.example.com</Computer><Security UserID='S-1-5-20'/></System><EventData><Data Name='QueryName'>missing.example.com</Data><Data Name='QueryType'>1</Data><Data Name='NetworkIndex'>0</Data><Data Name='InterfaceIndex'>12</Data><Data Name='Status'>9003</Data><Data Name='QueryResults'>type: 6 ns1.example.com;</Data><Data Name='ClientPID'>4188</Data><Data Name='QueryBlob'>0x1f2e3d4c6c0</Data></EventData></Event>"
+]
+from {event: $events}
+unroll event
+microsoft::windows::ocsf::normalize event, into=ocsf
+ocsf = ocsf_cast(ocsf_derive(ocsf))
+select event_code = ocsf.metadata.event_code,
+  class_uid = ocsf.class_uid,
+  activity = ocsf.activity_name,
+  status = ocsf.status?,
+  rcode = ocsf.rcode?,
+  query = ocsf.query,
+  answers = ocsf.answers?,
+  actor = ocsf.actor?,
+  unmapped = ocsf.unmapped.EventData

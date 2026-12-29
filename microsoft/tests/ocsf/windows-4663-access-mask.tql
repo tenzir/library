@@ -1,0 +1,36 @@
+// A single access right of 4663 gives the file or registry key activity. Any
+// other combination stays Other, named by the rights, which stay in unmapped.
+from_file f"{env("TENZIR_INPUTS")}/eid-4663.xml" {
+  read_all
+}
+win = data.parse_winlog()
+cases = [
+  {type: "File", mask: "0x1", rights: "%%4416"},
+  {type: "File", mask: "0x2", rights: "%%4417"},
+  {type: "File", mask: "0x4", rights: "%%4418"},
+  {type: "File", mask: "0x10000", rights: "%%1537"},
+  {type: "File", mask: "0x80", rights: "%%4423"},
+  {type: "File", mask: "0x100", rights: "%%4424"},
+  {type: "File", mask: "0x40000", rights: "%%1539"},
+  {type: "File", mask: "0x80000", rights: "%%1540"},
+  {type: "File", mask: "0x20000", rights: "%%1538"},
+  {type: "File", mask: "0x20", rights: "%%4421"},
+  {type: "File", mask: "0x10002", rights: "%%1537\n\t\t\t\t%%4417\n\t\t\t\t"},
+  {type: "Key", mask: "0x1", rights: "%%4432"},
+  {type: "Key", mask: "0x2", rights: "%%4433"},
+  {type: "Key", mask: "0x4", rights: "%%4434"},
+  {type: "Key", mask: "0x8", rights: "%%4435"},
+  {type: "Key", mask: "0x10000", rights: "%%1537"},
+  {type: "Key", mask: "0x40000", rights: "%%1539"},
+  {type: "Key", mask: "0x20000", rights: "%%1538"},
+  {type: "Key", mask: "0x3", rights: "%%4432\n\t\t\t\t%%4433\n\t\t\t\t"},
+]
+unroll cases
+win.EventData.ObjectType = cases.type
+win.EventData.AccessMask = cases.mask
+win.EventData.AccessList = cases.rights
+if cases.type == "Key" {
+  win.EventData.ObjectName = r"\REGISTRY\MACHINE\SOFTWARE\Example\Settings"
+}
+microsoft::windows::ocsf::normalize win
+select class_uid, activity_id, activity_name = activity_name?, access_mask, access_list = unmapped.access_list?

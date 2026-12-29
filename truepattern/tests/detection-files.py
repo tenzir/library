@@ -22,7 +22,7 @@ detection:
 level: low
 """
 ocsf = {
-    "metadata": {"version": "1.9.0", "product": {"name": "Synthetic EDR"}},
+    "metadata": {"version": "1.10.0", "product": {"name": "Synthetic EDR"}},
     "category_uid": 1,
     "class_uid": 1007,
     "activity_id": 1,

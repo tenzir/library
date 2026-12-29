@@ -20,8 +20,18 @@ let $activity_ids = {
 }
 $ocsf.activity_id = $activity_ids[move $event.dns.type?]? else 0
 $ocsf.class_uid = 4003
-$ocsf.severity_id = 1
+$ocsf.severity_id = 0
 $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
+
+// Suricata logs responses in packet direction, from the server. DNS Activity
+// puts the client into `src_endpoint`.
+if $ocsf.activity_id == 2 {
+  $ocsf = {
+    ...$ocsf,
+    src_endpoint: $ocsf.dst_endpoint?,
+    dst_endpoint: $ocsf.src_endpoint?,
+  }
+}
 
 // --- OCSF: context attributes -----------------
 
@@ -32,7 +42,6 @@ $ocsf.metadata.log_version = (move $event.dns.version?).string()
 $ocsf.opcode_id = move $event.dns.opcode? else 0
 $ocsf.transaction_id = move $event.dns.id?
 
-// TODO: Map additional questions if Suricata ever logs more than one.
 if $event.dns.queries? != null {
   suricata::ocsf::map_dns_query $event, $ocsf
 } else if $event.dns.rdata? != null {
@@ -102,7 +111,9 @@ let $rcode_ids = {
   "11": 11,
   "BADVERS/BADSIG": 16,
 }
-if $event.dns.rcode? != null {
+// EVE version 3 logs the empty response code bits of requests as NOERROR. A
+// request has no response code, so the value keeps its original key.
+if $event.dns.rcode? != null and $ocsf.activity_id != 1 {
   $ocsf.rcode_id = $rcode_ids[$event.dns.rcode]? else 99
   if $ocsf.rcode_id == 99 {
     $ocsf.rcode = $event.dns.rcode
@@ -138,4 +149,24 @@ if $event.dns == {} {
   drop $event.dns
 }
 
-@name = "ocsf.dns_activity"
+if $ocsf.query?.type? in ["AXFR", "IXFR"] or $ocsf.opcode_id == 4 {
+  @name = "ocsf.dns_zone_transfer_activity"
+  $ocsf.class_uid = 4015
+  $ocsf.dns_zone = move $ocsf.query?.hostname?
+  if $ocsf.opcode_id == 4 {
+    $ocsf.activity_id = 3  // NOTIFY
+  } else if $ocsf.activity_id == 1 {
+    $ocsf.transfer_type_id = 1 if $ocsf.query.type == "AXFR" else 2
+  } else {
+    // The question on a response states what was requested. It does not
+    // establish what was delivered, since IXFR can fall back to AXFR.
+    $event.dns.rrtype = move $ocsf.query.type
+  }
+  $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
+  $ocsf.records = move $ocsf.answers?
+  $ocsf.dns_additional = $ocsf.query_additional? else $ocsf.response_additional?
+  drop $ocsf.query_additional?, $ocsf.response_additional?
+  drop $ocsf.query?, $ocsf.opcode_id, $ocsf.flag_ids
+} else {
+  @name = "ocsf.dns_activity"
+}

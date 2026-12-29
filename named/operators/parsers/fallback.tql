@@ -10,8 +10,8 @@ args:
       type: field
 ---
 
-let $message_prefix_grok_pattern = r"^(?:(?<native_time>[0-9]{1,2}-[A-Za-z]{3}-[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]+) )?(?:(?<log_category>[A-Za-z0-9_-]+): )?%{GREEDYDATA:message_body}$"
-let $message_category_prefix_pattern = r"^(?:[0-9]{1,2}-[A-Za-z]{3}-[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]+ )?(?:[A-Za-z0-9_-]+: )?"
+let $message_prefix_grok_pattern = r"^(?:(?<native_time>[0-9]{1,2}-[A-Za-z]{3}-[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]+) )?(?:(?<log_category>[A-Za-z0-9_-]+): )?(?:(?<severity>critical|error|warning|notice|info|debug(?: [0-9]+)?|level -?[0-9]+): )?%{GREEDYDATA:message_body}$"
+let $message_category_prefix_pattern = r"^(?:[0-9]{1,2}-[A-Za-z]{3}-[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]+ )?(?:[A-Za-z0-9_-]+: )?(?:(?:critical|error|warning|notice|info|debug(?: [0-9]+)?|level -?[0-9]+): )?"
 let $zone_message_pattern = f"{$message_category_prefix_pattern}zone "
 let $resolver_message_pattern = f"{$message_category_prefix_pattern}(resolver |.* resolving |.* resolver )"
 let $dnssec_message_pattern = f"{$message_category_prefix_pattern}(validating |managed-keys-zone)"
@@ -23,7 +23,18 @@ if $event == null {
 } else {
   @name = "named.service"
   $event.category = "unknown"
-  if $source.match_regex($zone_message_pattern) {
+  // A completed inbound transfer reports the primary and the zone serial.
+  // A zone load by itself says nothing about replication.
+  if $event.message_body.match_regex(r"^transfer of '[^']+' from .+#[0-9]+: Transfer completed: ") {
+    $event.transfer = $event.message_body.parse_grok(
+      r"^transfer of '%{DATA:zone}/%{WORD:class}' from %{IP:peer}#%{INT:port}: Transfer completed: %{INT:messages} messages?, %{INT:records} records?, %{INT:bytes} bytes, %{NUMBER:seconds} secs? \([^)]*\)(?: \(serial %{INT:serial}\))?$",
+    )
+    if $event.transfer != null {
+      @name = "named.zone_transfer"
+      $event.category = "zone-transfer"
+      drop $event.message_body
+    }
+  } else if $source.match_regex($zone_message_pattern) {
     $event.category = "zone"
   } else if $source.match_regex($resolver_message_pattern) {
     $event.category = "resolver"

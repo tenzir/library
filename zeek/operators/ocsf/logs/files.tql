@@ -1,0 +1,56 @@
+---
+description: |
+  Zeek files.log → OCSF Base Event with a message that describes the file.
+args:
+  positional:
+    - name: event
+      description: The field that holds the event to map.
+      type: field
+    - name: ocsf
+      description: The OCSF output field.
+      type: field
+---
+
+zeek::ocsf::base $event, $ocsf
+$ocsf.metadata.log_name = "files.log"
+
+// --- OCSF: primary attributes -----------------
+
+// The message summarizes the file from the values that the record states,
+// such as `File invoice.pdf (application/pdf, 48213 bytes) seen in SMTP
+// connection C1`. All source fields stay in `unmapped`.
+let $kinds = {
+  "application/x-x509-user-cert": "Certificate",
+  "application/x-x509-ca-cert": "Certificate",
+  "application/ocsp-request": "OCSP request",
+  "application/ocsp-response": "OCSP response",
+}
+// `seen_bytes` counts what Zeek observed, while a protocol may announce the
+// size of the file in `total_bytes`. An incomplete file names both, such as
+// `90000 of 120000 bytes`.
+if $event.seen_bytes? == null {
+  $event._size = null
+} else if (
+  $event.total_bytes? != null
+  and ($event.total_bytes > $event.seen_bytes or ($event.missing_bytes? else 0) > 0)
+) {
+  $event._size = f"{$event.seen_bytes} of {$event.total_bytes} bytes"
+} else {
+  $event._size = f"{$event.seen_bytes} bytes"
+}
+$event._details = [
+  $event.mime_type?,
+  $event._size,
+].where(x => x != null)
+$event._seen = [
+  $event.source?,
+  f"connection {$ocsf.metadata.correlation_uid}"
+    if $ocsf.metadata.correlation_uid? != null,
+].where(x => x != null)
+$ocsf.message = [
+  $kinds[$event.mime_type?]? else "File",
+  $event.filename?,
+  f"({$event._details.join(", ")})" if not $event._details.is_empty(),
+  f"seen in {$event._seen.join(" ")}" if not $event._seen.is_empty(),
+].where(x => x != null).join(" ")
+drop $event._size, $event._details, $event._seen

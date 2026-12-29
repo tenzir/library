@@ -1,0 +1,39 @@
+---
+args:
+  positional:
+    - name: event
+      description: The field that holds the event to map.
+      type: field
+    - name: ocsf
+      description: The OCSF output field.
+      type: field
+---
+// Network Activity has no database object, so the PostgreSQL messages keep
+// their original keys.
+suricata::ocsf::logs::traffic $event, $ocsf
+$ocsf.app_protocol_name = "pgsql"
+
+// An ErrorResponse or NoticeResponse states the severity of the server
+// message, which keeps its original key. `severity_non_localizable` is never
+// translated, but only servers from PostgreSQL 9.6 on send it. The severity
+// follows the syslog level that PostgreSQL itself logs each severity as, see
+// "Message Severity Levels" in the PostgreSQL documentation, and the shared
+// syslog level table:
+// - PANIC, "caused all database sessions to abort": CRIT, Critical.
+// - FATAL, "caused the current session to abort": ERR, Medium.
+// - ERROR, "caused the current command to abort": WARNING, Low.
+// - WARNING, NOTICE, INFO, LOG, and DEBUG: NOTICE, INFO, or DEBUG,
+//   Informational.
+let $severities = {
+  PANIC: 5,
+  FATAL: 3,
+  ERROR: 2,
+  WARNING: 1,
+  NOTICE: 1,
+  INFO: 1,
+  LOG: 1,
+  DEBUG: 1,
+}
+$event._severity = $event.pgsql?.response?.severity_non_localizable? else $event.pgsql?.response?.severity_localizable?
+$ocsf.severity_id = $severities[$event._severity]? else 0
+drop $event._severity

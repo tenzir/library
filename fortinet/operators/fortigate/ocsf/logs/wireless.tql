@@ -22,6 +22,33 @@ if $event.fortinet.bssid? != null {
   $event.ocsf.is_alert = true
 
   // `ssid` is the rogue AP name; `bssid` is its MAC (unique identifier).
+  let $protocols = {
+    Open: 1, WEP: 2, WPA: 3, "WPA2 Personal": 4, "WPA2 Enterprise": 5,
+    "WPA3 Personal": 6, "WPA3 Enterprise": 7,
+  }
+  $event.ocsf.evidences = [{
+    src_endpoint: {
+      mac: $event.fortinet.bssid,
+      wifi: {
+        bssid: $event.fortinet.bssid,
+        ssid: $event.fortinet.ssid?,
+        standard: move $event.fortinet.radioband?,
+        channel_number: int(move $event.fortinet.channel?),
+        signal_strength: int(move $event.fortinet.signal?),
+        noise_floor: int(move $event.fortinet.noise?),
+        data_rate: float(move $event.fortinet.rate?),
+        cipher: move $event.fortinet.encryption?,
+        security_protocol_id: $protocols[$event.fortinet.security?]?,
+        is_access_point_on_wired_network: {yes: true, no: false}[$event.fortinet.onwire?]?,
+      },
+    },
+  }]
+  if $protocols[$event.fortinet.security?]? != null {
+    drop $event.fortinet.security
+  }
+  if $event.fortinet.onwire? in ["yes", "no"] {
+    drop $event.fortinet.onwire
+  }
   $event.ocsf.finding_info = {
     uid: move $event.fortinet.bssid,
     title: f"Rogue AP: {move $event.fortinet.ssid}",
@@ -34,6 +61,7 @@ if $event.fortinet.bssid? != null {
   // `snclosest` is the FortiAP serial number that detected the rogue AP.
   if $event.fortinet.snclosest? != null {
     $event.ocsf.device = {
+      type_id: 0,
       uid: move $event.fortinet.snclosest,
       zone: $event.ocsf.device.zone,
     }

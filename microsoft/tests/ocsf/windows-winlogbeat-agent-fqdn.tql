@@ -1,0 +1,20 @@
+// The Winlogbeat logger runs on the computer of the event when the host parts
+// of the agent name and the computer match, also for a fully qualified agent
+// name. A forwarded event from another computer has no logger device.
+let $xml = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='ExampleApp'/><EventID Qualifiers='0'>1000</EventID><Version>0</Version><Level>4</Level><Task>0</Task><Opcode>0</Opcode><Keywords>0x80000000000000</Keywords><TimeCreated SystemTime='2026-03-02T10:20:30.1000000Z'/><EventRecordID>7310</EventRecordID><Correlation/><Execution ProcessID='0' ThreadID='0'/><Channel>Application</Channel><Computer>ws21.example.com</Computer><Security/></System><EventData><Data>Nightly export finished</Data></EventData></Event>"
+from (
+  {case: "short agent name", agent: "WS21"},
+  {case: "fully qualified agent name", agent: "ws21.example.com"},
+  {case: "forwarded", agent: "wec01.example.com"},
+)
+this = {
+  case: case,
+  event: {
+    "@timestamp": "2026-03-02T10:20:30.100Z",
+    agent: {name: agent, type: "winlogbeat", version: "9.0.0"},
+    event: {original: $xml},
+    winlog: {channel: "Application", computer_name: "ws21.example.com", event_id: "1000", provider_name: "ExampleApp"},
+  },
+}
+microsoft::windows::ocsf::normalize event, into=ocsf
+select case, logger = ocsf.metadata.loggers[0].name, device = ocsf.metadata.loggers[0].device

@@ -7,8 +7,9 @@ Packages require Tenzir 7 or later.
 
 ## 🚀 Install packages
 
-Our [installation
-guide](https://tenzir.com/docs/guides/packages/install-a-package/) shows how to
+Browse the packages in the [Tenzir Library](https://tenzir.com/product/library/),
+or in your workspace on [platform.tenzir.com](https://platform.tenzir.com). Our
+[package guide](https://tenzir.com/docs/guides/manage-packages/) shows how to
 add a package to your configuration.
 
 ## 🧱 Package anatomy

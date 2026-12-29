@@ -1,0 +1,39 @@
+---
+description: |
+  Code Integrity policy activation (EID 3099) → OCSF Device Config State Change
+  (5019, Log)
+args:
+  positional:
+    - name: windows
+      description: The Windows event to map.
+      type: field
+    - name: ocsf
+      description: The field that receives the OCSF event.
+      type: field
+---
+
+// Windows refreshed and activated an App Control (Code Integrity) policy.
+@name = "ocsf.device_config_state_change"
+$ocsf.category_uid = 5
+$ocsf.class_uid = 5019
+$ocsf.activity_id = 1  // Log
+$ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
+// The policy object belongs to the security_control profile.
+$ocsf.metadata.profiles = ["host", "security_control"]
+$ocsf.policy = {
+  name: move $windows.EventData.PolicyNameBuffer?,
+  uid: move $windows.EventData.PolicyGUID?,
+  is_applied: true,
+  data: {hash: move $windows.EventData.PolicyHash?},
+}
+// Status is an NTSTATUS, where 0x0 means that the policy loaded.
+$ocsf.status_code = move $windows.EventData.Status?
+$ocsf.status_id = (
+  0 if $ocsf.status_code == null
+  else 1 if $ocsf.status_code == "0x0"
+  else 2
+)
+// The policy ID and the options stay in unmapped.
+drop $windows.EventData.PolicyNameLength?,
+  $windows.EventData.PolicyIdLength?,
+  $windows.EventData.PolicyHashSize?

@@ -1,0 +1,35 @@
+---
+description: Service Failed to Start (EID 7000) → OCSF Windows Service Activity (201004, Start/Failure)
+args:
+  positional:
+    - name: windows
+      description: The Windows event to map.
+      type: field
+    - name: ocsf
+      description: The field that receives the OCSF event.
+      type: field
+---
+
+// The service control manager could not start a service.
+@name = "ocsf.windows_service_activity"
+$ocsf.category_uid = 1
+$ocsf.class_uid = 201004
+$ocsf.activity_id = 3  // Start
+$ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
+$ocsf.status_id = 2  // Failure
+
+// param1 is the service display name and param2 the error, which Windows
+// writes as a token of the system message table, such as `%%2` for a missing file, or as
+// its rendered message.
+$ocsf.win_service = {labels: [move $windows.EventData.param1]}
+microsoft::windows::ocsf::service_key_name $windows.EventData.Binary?, $ocsf.win_service.name
+microsoft::windows::ocsf::service_error $windows.EventData.param2?, $ocsf
+// The service control manager writes the event, so the header's process is
+// services.exe.
+$ocsf.actor = {
+  process: {
+    pid: move $windows.System.Execution.ProcessID?,
+    ptid: move $windows.System.Execution.ThreadID?,
+  },
+}
+drop $windows.System.Execution?

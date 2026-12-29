@@ -55,21 +55,14 @@ if $event.krb5.cname? not in [null, "<empty>"] {
 }
 
 // Kerberos replies grant a ticket and errors deny one. A request alone has
-// no outcome yet.
-let $outcomes = {
-  KRB_AS_REP: {severity_id: 1, status_id: 1},
-  KRB_TGS_REP: {severity_id: 1, status_id: 1},
-  KRB_ERROR: {severity_id: 2, status_id: 2},
+// no outcome yet. Suricata states no severity.
+let $status_ids = {
+  KRB_AS_REP: 1,
+  KRB_TGS_REP: 1,
+  KRB_ERROR: 2,
 }
-$ocsf = {
-  ...$ocsf,
-  ...($outcomes[$event.krb5.msg_type]? else {severity_id: 1, status_id: 0}),
-}
-// The KDC asks for preauthentication at the start of every regular logon, so
-// this error carries no risk of its own.
-if $event.krb5.error_code? == "KDC_ERR_PREAUTH_REQUIRED" {
-  $ocsf.severity_id = 1
-}
+$ocsf.severity_id = 0
+$ocsf.status_id = $status_ids[$event.krb5.msg_type]? else 0
 
 $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
 
@@ -103,18 +96,18 @@ if $ocsf.class_uid == 3002 {
     "aes256-cts-hmac-sha1-96": "AES",
     "aes128-cts-hmac-sha256-128": "AES",
     "aes256-cts-hmac-sha384-192": "AES",
-    "rc4-hmac": "Other",
-    "rc4-hmac-exp": "Other",
-    "rc4-md4": "Other",
-    "rc4-plain": "Other",
-    "rc4-plain2": "Other",
-    "rc4-lm": "Other",
-    "rc4-sha": "Other",
-    "rc4-hmac-OLD": "Other",
-    "rc4-plain-OLD": "Other",
-    "rc4-hmac-OLD-exp": "Other",
-    "rc4-plain-OLD-exp": "Other",
-    "rc4-plain-exp": "Other",
+    "rc4-hmac": "RC4",
+    "rc4-hmac-exp": "RC4",
+    "rc4-md4": "RC4",
+    "rc4-plain": "RC4",
+    "rc4-plain2": "RC4",
+    "rc4-lm": "RC4",
+    "rc4-sha": "RC4",
+    "rc4-hmac-OLD": "RC4",
+    "rc4-plain-OLD": "RC4",
+    "rc4-hmac-OLD-exp": "RC4",
+    "rc4-plain-OLD-exp": "RC4",
+    "rc4-plain-exp": "RC4",
     "camellia128-cts-cmac": "Other",
     "camellia256-cts-cmac": "Other",
     "dsaWithSHA1-CmsOID": "Other",
@@ -132,6 +125,7 @@ if $ocsf.class_uid == 3002 {
     TripleDES: 2,
     AES: 3,
     RSA: 4,
+    RC4: 7,
     Other: 99,
   }
 
@@ -162,9 +156,9 @@ if $ocsf.class_uid == 3002 {
 
   $ocsf.user = {
     name: move $event.krb5.cname,
-    domain: move $event.krb5.realm if $event.krb5.realm? != "<empty>" else null,
+    domain: $event.krb5.realm if $event.krb5.realm? != "<empty>" else null,
   }
-  drop $event.krb5.msg_type
+  drop $event.krb5.realm, $event.krb5.msg_type
 
   // --- Finalize -------------------------------
 

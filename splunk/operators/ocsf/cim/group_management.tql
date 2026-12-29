@@ -75,20 +75,24 @@ if type_kind($event.cim.user?) == "list" {
     $event.ocsf.users = zip($event.ocsf.users, $event.cim.user_type).map(pair => {...pair.left, type: pair.right})
   }
   drop $event.cim.user, $event.cim.user_name?, $event.cim.user_type?
-} else {
-  $event.ocsf.user = {
-    name: move $event.cim.user_name? else move $event.cim.user?,
+} else if $event.cim.user_name? != null or $event.cim.user? != null {
+  $event.ocsf.users = [{
+    name: $event.cim.user_name? else $event.cim.user?,
     type: move $event.cim.user_type?,
-  }
+  }]
+  drop $event.cim.user_name?, $event.cim.user?
 }
 $event.ocsf.actor = {
   user: {
-    name: move $event.cim.src_user_name? else move $event.cim.src_user?,
+    name: move $event.cim.src_user_name?,
     type: move $event.cim.src_user_type?,
   },
 }
-$event.ocsf.src_endpoint = {
-  hostname: move $event.cim.src?,
+if $event.ocsf.actor.user.name == null {
+  $event.ocsf.actor.user.name = move $event.cim.src_user?
+}
+if $event.cim.src? != null {
+  $event.ocsf.src_endpoint.hostname = move $event.cim.src
 }
 if $event.cim.dvc? != null {
   $event.ocsf.metadata.profiles = [...$event.ocsf.metadata.profiles?, "host"]
@@ -112,4 +116,4 @@ if $event.cim.vendor_account? != null or $event.cim.vendor_region? != null {
 // --- Finalize ---------------------------------
 
 @name = "ocsf.group_management"
-$event = {...$event.ocsf, unmapped: $event.cim}
+$event = {...$event.ocsf, unmapped: {...drop_null_fields($event.cim), ...$event._failed}}
