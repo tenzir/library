@@ -4,7 +4,7 @@ description: |
 
   The audit dispatcher's Syslog plugin (`audisp-syslog`, application name
   `audispd` or `audisp-syslog`) sends every record as a Syslog message. The
-  message is the native record line, with three differences that the operator
+  message is the native record line, with four differences that the operator
   undoes:
 
   - RFC 5424 events carry the text in `message`, RFC 3164 events in `content`.
@@ -13,6 +13,8 @@ description: |
     the resolved values with a space. The operator puts it back before the
     first upper-case key outside quotes, which is where the resolved values
     start.
+  - The Syslog header names the host. The operator adds it to the line as
+    `node=`, unless the record names its host itself.
 
   ```tql
   accept_tcp "0.0.0.0:514" {
@@ -20,7 +22,7 @@ description: |
   }
   where app_name in auditd::$syslog_app_names
   auditd::adapters::syslog this, line
-  auditd::ocsf::normalize line, time=timestamp, origin=hostname, log_provider=null
+  auditd::ocsf::normalize line, time=timestamp
   ```
 
   The plugin also forwards the end-of-event marker `EOE`, which the audit
@@ -34,8 +36,8 @@ description: |
   current year.
 
   Configure the plugin with `name_format = HOSTNAME` in `auditd.conf`, so that
-  every record names its host. For records that don't, `origin=hostname` takes
-  the host from the Syslog header, as above. Run the plugin without its `interpret`
+  every record names its host, also behind a relay that replaces the host name
+  in the Syslog header. Run the plugin without its `interpret`
   argument: interpreted records carry a formatted date instead of the audit
   stamp with the serial number, so they cannot be assembled. On RHEL and compatible systems, the plugin
   comes with the `audispd-plugins` package. Raise the Syslog message size,
@@ -53,6 +55,8 @@ args:
 ---
 
 $line = ($syslog.message? else $syslog.content?).trim_start().replace_regex("^((?:[^'\"]|'[^']*'|\"[^\"]*\")*?) ([A-Z][A-Z0-9_]*=)", "\\1\x1d\\2")
+// Name the host in the way of `name_format`, unless the record does so itself.
+$line = f"node={$syslog.hostname} {$line}" if $syslog.hostname? != null and $line.starts_with("type=") else $line
 // RFC 3164 timestamps have no year and no time zone. Read them as UTC in the
 // current year, so that lines without an audit stamp get a time.
 $syslog.timestamp = $syslog.timestamp.parse_time("%b %e %H:%M:%S", reference=now()) if $syslog.content? != null and $syslog.timestamp? != null else $syslog.timestamp?
