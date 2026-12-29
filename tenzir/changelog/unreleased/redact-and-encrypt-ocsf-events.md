@@ -9,8 +9,13 @@ created: 2026-12-24T12:00:00Z
 The new operator `tenzir::ocsf::redact` replaces users and IP addresses in the common places of an OCSF event, including `actor`, `process` and its parent, `device`, endpoints, `email`, `evidences`, `observables`, `message`, and `raw_data`:
 
 ```tql
-subscribe "ocsf"
+accept_tcp "0.0.0.0:6514" {
+  read_syslog raw_message=raw
+}
+where app_name in openssh::$app_names
+openssh::ocsf::normalize
 tenzir::ocsf::redact
+to_splunk "https://splunk.example.com:8088", hec_token=secret("splunk-hec-token")
 ```
 
 An event with `user.email_addr: "alice@example.com"` and the message `Login by alice@example.com` then reads `<email>` in both places. Choose how to replace values with `style`:
@@ -25,4 +30,4 @@ If authorized people must recover the values later, use `tenzir::ocsf::encrypt` 
 
 Text fields such as `file.path`, `process.cmd_line`, `finding_info.title`, and `url.url_string` keep their content except for the sensitive values that they repeat from other fields, so `/home/alice/a.txt` becomes `/home/<user>/a.txt`. Resources that are named after an email address are redacted too.
 
-Redaction is best effort. Values in rarely used or deeply nested fields stay visible, and so does everything in `unmapped`. The operators change texts only where they repeat a value from a structured field. Check your own events before you rely on the result, and drop `unmapped` if it can hold sensitive data. The package includes examples that redact, encrypt, and decrypt additional fields, such as a login in `unmapped`.
+Redaction is best effort. Values in rarely used or deeply nested fields stay visible, and so does everything in `unmapped`. The operators change texts only where they repeat a value from a structured field. Check your own events before you rely on the result, and drop `unmapped` if it can hold sensitive data. The package includes examples that redact, encrypt, and decrypt additional fields, such as the user in `unmapped` who opened an OpenSSH session.
