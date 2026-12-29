@@ -19,7 +19,32 @@ $event = {
   },
 }
 @name = "dhcpd.unsupported"
-if $source.match_regex($daemon_message_pattern) {
+// DHCPD answers a client whose lease is younger than `dhcp-cache-threshold`
+// percent of its duration with that lease instead of renewing it, and logs
+// the decision as
+// `reuse_lease: lease age 10 (secs) under 25% threshold, reply with
+// unaltered, existing lease for 192.0.2.10`.
+if $source.starts_with("reuse_lease:") {
+  $event = $source.parse_grok(
+    r"^(?:reuse_lease: lease age %{INT:age_seconds} \(secs\) under %{INT:threshold_percent}% threshold, reply with unaltered, existing lease for %{IPV4:ip}|%{GREEDYDATA:other})$",
+  )
+  if $event.other? != null {
+    dhcpd::parsers::parse_error $source, $event
+  } else {
+    @name = "dhcpd.lease_reuse"
+    // The grok pattern matches only valid addresses and integers, so the
+    // conversions cannot fail.
+    $event = {
+      category: "lease-cache",
+      template: "reuse_lease",
+      lease: {
+        ip: ip($event.ip),
+        age_seconds: int($event.age_seconds),
+        threshold_percent: int($event.threshold_percent),
+      },
+    }
+  }
+} else if $source.match_regex($daemon_message_pattern) {
   @name = "dhcpd.daemon"
   $event = {category: "daemon"}
 }
