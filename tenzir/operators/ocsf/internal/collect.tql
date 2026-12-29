@@ -1,0 +1,85 @@
+---
+description: Gathers the sensitive values and texts of an OCSF event in `_protect`.
+args:
+  named:
+    - name: kinds
+      description: "The list of kinds to protect: `user`, `ip`, `host`, and `url`."
+---
+
+// Everything that `replace` rewrites must be here, or its values stay visible.
+// Lists avoid an `if` per object, which would split the events into ever
+// smaller batches.
+_protect = {
+  kinds: $kinds,
+  values: [],
+  processes: [
+    actor?.process?, actor?.process?.parent_process?,
+    process?, process?.parent_process?,
+  ].where(p => p != null),
+  endpoints: [
+    device?, src_endpoint?, dst_endpoint?, proxy_endpoint?,
+    src_endpoint?.proxy_endpoint?, dst_endpoint?.proxy_endpoint?,
+    network_observation_point?, load_balancer?, load_balancer?.dst_endpoint?,
+    relay?, tunnel_interface?, metadata?.reporter?, resource?.device?, entity?.device?,
+  ].where(e => e != null),
+  resources: [resource?, databucket?, http_request?].where(r => r != null),
+  emails: [email?, entity?.email?].where(e => e != null),
+  urls: [url?, http_request?.url?, file?.url?, http_request?].where(u => u != null),
+}
+_protect.files = [
+  file?, file_result?, module?.file?, driver?.file?, script?.file?, job?.file?, databucket?.file?,
+  ..._protect.processes.map(p => p.file?),
+].where(f => f != null)
+// Some sources write only the name of a user.
+_protect.users = [
+  actor?.user?, actor?.user?.ldap_person?, actor?.user?.ldap_person?.manager?,
+  user?, user?.ldap_person?, user?.ldap_person?.manager?,
+  user_result?, assignee?, job?.user?, query_evidence?.user?,
+  resource?.owner?, resource?.user?, databucket?.owner?, entity?.user?,
+  ..._protect.processes.map(p => p.user?),
+  ..._protect.files.map(f => f.owner?),
+  ..._protect.files.map(f => f.creator?),
+  ..._protect.files.map(f => f.modifier?),
+  ..._protect.files.map(f => f.accessor?),
+  ..._protect.endpoints.map(e => e.owner?),
+].where(u => u != null).map(u => u if u.type_kind() == "record" else {name: u})
+// These fields hold an address, a name, or another text.
+_protect.mixed = [
+  tls?.sni?, smtp_hello?, helo?, certificate?.uid?, query?.hostname?,
+  resource?.name?, resource?.uid?, databucket?.name?, databucket?.uid?,
+  resource?.hostname?, databucket?.hostname?,
+  entity?.name?, entity?.uid?, http_request?.user_agent?,
+  message?, raw_data?, status_detail?, comment?, desc?, share?, reg_value?.data?,
+  finding_info?.title?, finding_info?.desc?, finding_info?.uid?,
+  cloud?.account?.uid?,
+  ..._protect.users.map(u => u.account?.name?),
+  ..._protect.users.map(u => u.account?.uid?),
+  ..._protect.endpoints.map(e => e.hostname?),
+  ..._protect.urls.map(u => u.hostname?),
+].where(v => v != null).map(v => string(v)).where(v => v != "")
+
+tenzir::ocsf::internal::collect_fields _protect.users, kind="user", names=tenzir::$user_fields
+tenzir::ocsf::internal::collect_fields _protect.emails, kind="user", names=tenzir::$email_fields
+tenzir::ocsf::internal::collect_fields _protect.emails, kind="ip", names=tenzir::$ip_fields
+tenzir::ocsf::internal::collect_fields _protect.endpoints, kind="ip", names=tenzir::$ip_fields
+tenzir::ocsf::internal::collect_fields _protect.resources, kind="ip", names=tenzir::$ip_fields
+tenzir::ocsf::internal::collect_fields _protect.endpoints, kind="host", names=tenzir::$host_fields
+tenzir::ocsf::internal::collect_fields _protect.urls, kind="url", names=tenzir::$url_fields
+tenzir::ocsf::internal::collect_fields _protect.urls, kind="text", names=tenzir::$url_fields
+tenzir::ocsf::internal::collect_fields _protect.processes, kind="text", names=tenzir::$text_fields
+tenzir::ocsf::internal::collect_fields _protect.files, kind="text", names=tenzir::$text_fields
+tenzir::ocsf::internal::collect_fields _protect.emails, kind="text", names=tenzir::$text_fields
+_protect.values = [
+  ..._protect.values,
+  ..._protect.mixed.map(v => {kind: "text", value: v}),
+  ..._protect.mixed.where(v => v.match_regex(tenzir::$ip_pattern)).map(v => {kind: "ip", value: v}),
+  ..._protect.mixed.where(v => v.match_regex(tenzir::$email_pattern)).map(v => {kind: "user", value: v}),
+  ..._protect.mixed.where(v => v.match_regex(tenzir::$encrypted_pattern)).map(v => {kind: "user", value: v}),
+]
+
+tenzir::ocsf::internal::collect_lists
+
+_protect = {
+  texts: _protect.values.where(v => v.kind == "text").map(v => v.value).distinct(),
+  values: _protect.values.where(v => v.kind in $kinds).distinct(),
+}

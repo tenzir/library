@@ -1,0 +1,35 @@
+---
+description: Collects the sensitive values and texts from lists of OCSF objects.
+---
+
+// Flattening puts the values of a field from all items of a list into one list.
+_protect.fields = {
+  users: users?,
+  accessors: accessors?,
+  resources: resources?,
+  evidences: evidences?,
+  osint: osint?,
+  answers: answers?,
+  observables: observables?.map(o => {value: o.value?}),
+  network_interfaces: device?.network_interfaces?,
+  http_headers: http_request?.http_headers?,
+  actor: {groups: actor?.user?.groups?},
+  user: {groups: user?.groups?},
+  process: {
+    groups: _protect.processes.map(p => {name: p.user?.groups?.map(g => g.name?)}),
+    environment_variables: _protect.processes.map(p => {value: p.environment_variables?.map(e => e.value?)}),
+  },
+}.flatten().entries().where(e => e.value != null).map(e => {
+  name: e.key.replace_regex(r"^.*\.([^.]+\.[^.]+)$", r"\1"),
+  values: (e.value if e.value.type_kind() == "list" else [e.value])
+    .where(v => v != null).map(v => string(v)).join("\u{1}"),
+})
+tenzir::ocsf::internal::collect_list_values kind="user", fields=tenzir::$user_fields_in_lists
+tenzir::ocsf::internal::collect_list_values kind="ip", fields=tenzir::$ip_fields_in_lists
+tenzir::ocsf::internal::collect_list_values kind="host", fields=tenzir::$host_fields_in_lists
+tenzir::ocsf::internal::collect_list_values kind="url", fields=tenzir::$url_fields_in_lists
+tenzir::ocsf::internal::collect_list_values kind="ip", fields=tenzir::$mixed_fields_in_lists, pattern=tenzir::$ip_pattern
+tenzir::ocsf::internal::collect_list_values kind="user", fields=tenzir::$mixed_fields_in_lists, pattern=tenzir::$email_pattern
+tenzir::ocsf::internal::collect_list_values kind="user", fields=tenzir::$mixed_fields_in_lists, pattern=tenzir::$encrypted_pattern
+tenzir::ocsf::internal::collect_list_values kind="text", fields=tenzir::$mixed_fields_in_lists
+tenzir::ocsf::internal::collect_list_values kind="text", fields=tenzir::$text_fields_in_lists

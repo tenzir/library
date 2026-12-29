@@ -1,0 +1,36 @@
+---
+name: Encrypt additional fields in OCSF events
+description: |
+  Receives OpenSSH logs over Syslog, normalizes them to OCSF, encrypts users and
+  IP addresses, and archives the events in S3. The OpenSSH mapping keeps the
+  user who opened a session and the address of the server in `unmapped`, which
+  `tenzir::ocsf::encrypt` leaves as it is, so the example encrypts them itself.
+  Use the "Decrypt additional fields in OCSF events" example to read the
+  archive.
+---
+
+accept_tcp "0.0.0.0:6514" {
+  read_syslog raw_message=raw
+}
+where app_name in openssh::$app_names
+openssh::ocsf::normalize
+this = ocsf_derive(this)
+tenzir::ocsf::encrypt key=secret("ocsf-key"), ip_key=secret("ocsf-ip-key")
+
+// These are the functions and the format of the operator, so equal values stay
+// equal across all fields. The operator doesn't know these values, so replace
+// them in the original event too. Do the same for `message` if it repeats them.
+if unmapped?.pam_actor?.name? != null {
+  _encrypted = f"enc:{unmapped.pam_actor.name.encrypt_aes_siv(key=secret("ocsf-key")).encode_hex()}"
+  if raw_data? != null { raw_data = raw_data.replace(unmapped.pam_actor.name, _encrypted) }
+  unmapped.pam_actor.name = move _encrypted
+}
+if unmapped?.listen_ip? != null {
+  _encrypted = string(unmapped.listen_ip).ip().encrypt_cryptopan(seed=secret("ocsf-ip-key"))
+  if raw_data? != null { raw_data = raw_data.replace(string(unmapped.listen_ip), string(_encrypted)) }
+  unmapped.listen_ip = move _encrypted
+}
+to_s3 "s3://your-bucket/openssh/{uuid}.json.zst?region=us-east-1" {
+  write_ndjson
+  compress_zstd
+}

@@ -1,0 +1,31 @@
+---
+name: Encrypt OCSF events with a wrapped IP key
+description: |
+  Receives OpenSSH logs over Syslog, normalizes them to OCSF, encrypts users and
+  IP addresses, and archives the events in S3. IP addresses use a random key
+  that is itself encrypted with the main secret, so only the main secret needs a
+  secret store. Use the "Decrypt OCSF events with a wrapped IP key" example to
+  read the archive.
+---
+
+// Replace this value with your own wrapped key. To create it, run this once
+// with 32 random characters:
+//
+//   from {ip_key: "<32 random characters>"}
+//   ip_key = ip_key.encrypt_aes_siv(key=secret("ocsf-key")).encode_hex()
+let $wrapped_ip_key = "<wrapped key in hex>"
+let $ip_key = $wrapped_ip_key.decode_hex().decrypt_aes_siv(key=secret("ocsf-key"))
+
+accept_tcp "0.0.0.0:6514" {
+  read_syslog raw_message=raw
+}
+where app_name in openssh::$app_names
+openssh::ocsf::normalize
+this = ocsf_derive(this)
+// This leaves `unmapped` as it is. The "Encrypt additional fields in OCSF events"
+// example shows how to encrypt fields in there.
+tenzir::ocsf::encrypt key=secret("ocsf-key"), ip_key=$ip_key
+to_s3 "s3://your-bucket/openssh/{uuid}.json.zst?region=us-east-1" {
+  write_ndjson
+  compress_zstd
+}

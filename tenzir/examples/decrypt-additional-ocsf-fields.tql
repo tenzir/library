@@ -1,0 +1,27 @@
+---
+name: Decrypt additional fields in OCSF events
+description: |
+  Reads the S3 archive of the "Encrypt additional fields in OCSF events" example
+  and restores users and IP addresses, including the two fields in `unmapped`.
+---
+
+from_s3 "s3://your-bucket/openssh/*.json.zst?region=us-east-1" {
+  decompress_zstd
+  read_ndjson
+}
+tenzir::ocsf::decrypt key=secret("ocsf-key"), ip_key=secret("ocsf-ip-key")
+
+// With a wrong key, the name stays encrypted.
+if unmapped?.pam_actor?.name? != null and unmapped.pam_actor.name.starts_with("enc:") {
+  _decrypted = (
+    unmapped.pam_actor.name.slice(begin=4).decode_hex().decrypt_aes_siv(key=secret("ocsf-key")).string()
+      else unmapped.pam_actor.name
+  )
+  if raw_data? != null { raw_data = raw_data.replace(unmapped.pam_actor.name, _decrypted) }
+  unmapped.pam_actor.name = move _decrypted
+}
+if unmapped?.listen_ip? != null {
+  _decrypted = string(unmapped.listen_ip).ip().decrypt_cryptopan(seed=secret("ocsf-ip-key"))
+  if raw_data? != null { raw_data = raw_data.replace(string(unmapped.listen_ip), string(_decrypted)) }
+  unmapped.listen_ip = move _decrypted
+}

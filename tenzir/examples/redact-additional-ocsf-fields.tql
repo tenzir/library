@@ -1,0 +1,31 @@
+---
+name: Redact additional fields in OCSF events
+description: |
+  Receives OpenSSH logs over Syslog, normalizes them to OCSF, redacts users and
+  IP addresses, and sends the events to Splunk. The OpenSSH mapping keeps the
+  user who opened a session and the address of the server in `unmapped`, which
+  `tenzir::ocsf::redact` leaves as it is, so the example redacts them itself.
+---
+
+accept_tcp "0.0.0.0:6514" {
+  read_syslog raw_message=raw
+}
+where app_name in openssh::$app_names
+openssh::ocsf::normalize
+this = ocsf_derive(this)
+tenzir::ocsf::redact
+
+// The operator doesn't know these values, so replace them in the original event
+// too. Do the same for `message` if it repeats them.
+if unmapped?.pam_actor?.name? != null {
+  if raw_data? != null { raw_data = raw_data.replace(unmapped.pam_actor.name, "<user>") }
+  unmapped.pam_actor.name = "<user>"
+}
+if unmapped?.listen_ip? != null {
+  if raw_data? != null { raw_data = raw_data.replace(string(unmapped.listen_ip), "<ip>") }
+  unmapped.listen_ip = "<ip>"
+}
+
+// If you don't know what `unmapped` can hold, use `drop unmapped` instead. The
+// original event in `raw_data` can still contain the same values.
+to_splunk "https://splunk.example.com:8088", hec_token=secret("splunk-hec-token")

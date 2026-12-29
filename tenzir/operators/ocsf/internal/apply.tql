@@ -1,0 +1,42 @@
+---
+description: Writes the replacements in `_protect.map` into an OCSF event.
+---
+
+// A value without a replacement must not pass, whatever the reason.
+_protect.map = _protect.map else _protect.values.map(v => {key: v.value, value: null})
+_protect.map = _protect.map.map(p => {key: p.key, value: p.value else "<redacted>"})
+// Short numbers, such as the user ID 0, are too common in text to replace. Names
+// and URLs with separators don't survive splitting a text into words.
+_protect.words = _protect.map.where(p => not p.key.match_regex(r"^\d{1,5}$"))
+_protect.phrases = _protect.words.where(p =>
+  p.key.length_bytes() >= 4 and not p.key.match_regex(r"^[\w.@+:\-]+$")
+)
+
+// Splitting a text into candidates and looking up each one matches whole values
+// only, so a user called `al` doesn't damage the word `also`. The three passes
+// look for email addresses and encrypted values, for IP and MAC addresses, and
+// for words.
+//
+// A string stays a string, also when an IP address replaces it, so `string` says
+// which type of field an entry is for.
+_protect.texts = _protect.texts.map(t => {key: t, value: t
+  .replace(_protect.phrases[0]?.key?, string(_protect.phrases[0]?.value?))
+  .replace(_protect.phrases[1]?.key?, string(_protect.phrases[1]?.value?))
+  .replace(_protect.phrases[2]?.key?, string(_protect.phrases[2]?.value?))
+  .replace(_protect.phrases[3]?.key?, string(_protect.phrases[3]?.value?))
+  .replace(_protect.phrases[4]?.key?, string(_protect.phrases[4]?.value?))
+  .replace(_protect.phrases[5]?.key?, string(_protect.phrases[5]?.value?))
+  .replace_regex(r"(enc:[0-9A-Fa-f]+|\w[\w.+\-]*@[\w.\-]*\w)", "\u{1}\\1\u{1}").split("\u{1}")
+  .map(w => string(_protect.words.where(p => p.key == w)[0]?.value? else w)).join("")
+  .replace_regex(tenzir::$address_in_text, "\u{1}\\1\u{1}").split("\u{1}")
+  .map(w => string(_protect.words.where(p => p.key == w)[0]?.value? else w)).join("")
+  .replace_regex(r"(\w[\w.\-]*\w|\w)", "\u{1}\\1\u{1}").split("\u{1}")
+  .map(w => string(_protect.words.where(p => p.key == w)[0]?.value? else w)).join("")
+})
+_protect.map = [
+  ..._protect.map.map(p => {string: false, key: p.key, value: p.value}),
+  ..._protect.map.map(p => {string: true, key: p.key, value: string(p.value)}),
+  ..._protect.texts.map(t => {string: true, key: t.key, value: t.value else "<redacted>"}),
+]
+tenzir::ocsf::internal::replace
+drop _protect
