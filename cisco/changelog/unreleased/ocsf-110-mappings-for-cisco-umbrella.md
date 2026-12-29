@@ -8,4 +8,4 @@ prs:
 created: 2026-12-23T09:57:37.989494Z
 ---
 
-**Version filters** — Include `1.10.0` alongside `1.9.0` in `metadata.version` when searching across the migration.
+Umbrella DNS events now use OCSF 1.10. Include both `1.9.0` and `1.10.0` in `metadata.version` when you search older and newer events together.
