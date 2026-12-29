@@ -30,7 +30,19 @@ description: |
   openssh::ocsf::normalize
   ```
 
-  Use it on a stream of Syslog events. The constant `openssh::$app_names` holds
+  On Windows, OpenSSH writes the same messages to the `OpenSSH/Operational`
+  event log. Pass these events in the structure of the Windows Event Log XML,
+  as `microsoft::windows::canonicalize` returns it from any supported
+  collector:
+
+  ```tql
+  microsoft::windows::canonicalize event, windows
+  this = windows
+  where System.Provider.Name == "OpenSSH" and EventData.process in openssh::$app_names
+  openssh::ocsf::normalize
+  ```
+
+  Use it on a stream of these events. The constant `openssh::$app_names` holds
   the application names that OpenSSH daemons use across distributions. Use
   `openssh::ocsf::map` instead when your pipeline already contains a
   structured OpenSSH event.
@@ -46,6 +58,14 @@ args:
       type: field
       default: this
 ---
+
+let $windows_severities = {
+  "1": 2,
+  "2": 3,
+  "3": 4,
+  "4": 6,
+  "5": 7,
+}
 
 $into.syslog = $syslog
 // A journald record, as `journalctl -o json` exports it, carries the
@@ -66,6 +86,23 @@ if $into.syslog.MESSAGE? != null {
     machine_id: $into.syslog._MACHINE_ID?,
     format: "JSON",
     provider: "journald",
+  }
+}
+// A Windows event carries the message in `EventData.payload`. Windows levels
+// become the Syslog severities that OpenSSH derives them from.
+if $into.syslog.EventData?.payload? != null {
+  $into.syslog = {
+    timestamp: $into.syslog.System.TimeCreated.SystemTime,
+    hostname: $into.syslog.System.Computer?,
+    app_name: $into.syslog.EventData.process?,
+    process_id: $into.syslog.System.Execution?.ProcessID?,
+    severity: $windows_severities[$into.syslog.System.Level?.string()]?,
+    message_id: $into.syslog.System.EventID?.string(),
+    message: $into.syslog.EventData.payload,
+    raw: $into.syslog.RawData? else $into.syslog.print_ndjson(),
+    format: "XML" if $into.syslog.RawData?.trim_start().starts_with("<") else "JSON",
+    provider: $into.syslog.System.Provider.Name?,
+    log_name: $into.syslog.System.Channel?,
   }
 }
 // RFC 3164 events from `read_syslog` carry the message in `content` and the

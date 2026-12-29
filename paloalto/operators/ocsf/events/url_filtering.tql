@@ -36,7 +36,11 @@ if $ocsf.activity_id == 99 {
 }
 $ocsf.type_uid = 400200 + $ocsf.activity_id
 $ocsf.metadata.profiles = ["security_control"]
-$ocsf.app_name = move $event.application?
+// An application of `incomplete`, `insufficient-data`, or `not-applicable`
+// says that App-ID identified none; it stays in `unmapped`.
+if $event.application? != null and $event.application not in paloalto::$unidentified_applications {
+  $ocsf.app_name = move $event.application
+}
 paloalto::ocsf::endpoints $event, $ocsf
 // User-ID maps the source address to the user who initiated the session.
 if $ocsf.src_endpoint.owner? != null {
@@ -67,7 +71,7 @@ if $ocsf._xff.length() > 0 {
   }
 }
 drop $ocsf._xff
-// PAN-OS 10.1 and later write the HTTP status code of the response. The
+// The layout with 125 columns has the HTTP status code of the response. The
 // content type is the one of the response data.
 if $event.http_status_code?.match_regex("^[0-9]{3}$") {
   $ocsf.http_response = {
@@ -111,9 +115,20 @@ if ($event.rule_name? else $event.rule_uuid?) != null {
   }
 }
 paloalto::ocsf::action $event, $ocsf
-// A blocked request failed. PAN-OS does not record the HTTP response, so an
-// allowed request has an unknown outcome.
-$ocsf.status_id = 2 if $ocsf.action_id? == 2 else 0
+// A blocked request failed. Otherwise the HTTP response code gives the
+// outcome: 1xx to 3xx succeeded, 4xx and 5xx failed. Without a response code
+// (layouts with fewer than 125 columns) the outcome is unknown.
+$ocsf._code = $ocsf.http_response?.code? else 0
+if $ocsf.action_id? == 2 {
+  $ocsf.status_id = 2
+} else if $ocsf._code >= 100 and $ocsf._code < 400 {
+  $ocsf.status_id = 1
+} else if $ocsf._code >= 400 and $ocsf._code < 600 {
+  $ocsf.status_id = 2
+} else {
+  $ocsf.status_id = 0
+}
+drop $ocsf._code
 if $ocsf.action_id? != null {
   $ocsf.is_alert = $ocsf.action_id == 3
 }

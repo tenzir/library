@@ -19,6 +19,7 @@ let $activity_ids = {
 let $status_details = {
   account_locked: "Account temporarily locked",
   connection_closed: "Connection closed by authenticating user",
+  connection_reset: "Connection reset by authenticating user",
   invalid_user: "Invalid user",
   max_auth_attempts: "maximum authentication attempts exceeded",
   missing_login_user: "Cannot find user",
@@ -33,6 +34,9 @@ let $method_verbs = {
   partial: "Partial",
   postponed: "Postponed",
 }
+// sshd logs the key as `TYPE FINGERPRINT`, a certificate with its ID, serial
+// number, and authority after it, and extra information behind a comma.
+let $public_key = r"(?<key_type>[^ ]+) (?<fingerprint>[^ ,(]+)(?: ID (?<certificate_id>.*) \(serial (?<certificate_serial>[0-9]+)\) CA (?<ca_type>[^ ]+) (?<ca_fingerprint>[^ ,]+))?(?:, (?<info>.+))?"
 @name = "ocsf.authentication"
 
 $openssh._status_detail = (
@@ -49,9 +53,19 @@ if $openssh.user.name? != null {
 if $openssh.user.uid? != null {
   $ocsf.user.uid = move $openssh.user.uid
 }
-// OCSF has no attribute for an SSH user key: `programmatic_credentials`
-// describes API credentials, and `certificate` a certificate. The key type and
-// fingerprint stay in `unmapped.credential`.
+// The key that signed in is the credential the user used. A key that sshd
+// refused, or that satisfied only part of the login, stays unmapped.
+if ($ocsf.activity_id == 1 and $ocsf.status_id? == 1 and $openssh.method? == "publickey"
+    and $openssh.credential?.match_regex(f"^{$public_key}$")) {
+  public_key = $openssh.credential.parse_grok($public_key)
+  $ocsf.user.programmatic_credentials = [{
+    uid: public_key.fingerprint,
+    type: f"SSH public key {public_key.key_type}",
+    last_used_time: ($openssh.syslog?.timestamp? else $ocsf.time).round(1us),
+  }]
+  $openssh.credential = f"{public_key.key_type} {public_key.fingerprint}"
+  $openssh.credential_info = public_key.info?
+}
 if $openssh.source.ip? != null {
   $ocsf.src_endpoint.ip = move $openssh.source.ip?
 }
@@ -73,6 +87,9 @@ if $openssh._status_detail != null {
   $ocsf.status_detail = $openssh._status_detail
 }
 drop $openssh._status_detail
+if $openssh.refusal_reason? != null {
+  $ocsf.status_detail = move $openssh.refusal_reason
+}
 if $openssh.certificate_error? != null {
   $ocsf.status_detail = move $openssh.certificate_error
 }
@@ -113,6 +130,14 @@ if certificate_records?.length() > 0 {
     uid: certificate_record.certificate_id,
   }
 }
+// Below `VERBOSE`, only the login record itself names the certificate.
+if (certificate_records?.length() else 0) == 0 and public_key?.certificate_id? != null {
+  $ocsf.certificate = {
+    issuer: f"{public_key.ca_type} CA {public_key.ca_fingerprint}",
+    serial_number: public_key.certificate_serial,
+    uid: public_key.certificate_id,
+  }
+}
 // A refused certificate names the certificate the client presented.
 if (certificate_records?.length() else 0) == 0 and $openssh.certificate_id? != null {
   $ocsf.certificate = {
@@ -126,11 +151,14 @@ key_fingerprints = distinct(key_records?.map(item => f"{item.key_type} {item.key
 if key_fingerprints.where(k => k != $openssh.credential?).length() > 0 {
   $openssh.accepted_key_fingerprints = key_fingerprints
 }
-authorized_key_locations = distinct(key_records?.map(item => item.key_location?))
+if public_key? != null {
+  drop $openssh.credential, public_key
+}
+authorized_key_locations = distinct($openssh.accepted_keys?.map(item => item.key_location?).where(location => location != null))
 if authorized_key_locations.length() > 0 {
   $openssh.authorized_key_locations = authorized_key_locations
 }
-certificate_ca_files = distinct(certificate_records?.map(item => item.certificate_ca_file?))
+certificate_ca_files = distinct(certificate_records?.map(item => item.certificate_ca_file?).where(file => file != null))
 if certificate_ca_files.length() > 0 {
   $openssh.certificate_ca_files = certificate_ca_files
 }

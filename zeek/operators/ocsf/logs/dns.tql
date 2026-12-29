@@ -1,6 +1,6 @@
 ---
 description: |
-  Zeek dns.log → OCSF DNS Activity.
+  Zeek dns.log → OCSF DNS Activity or DNS Zone Transfer Activity.
 args:
   positional:
     - name: event
@@ -58,6 +58,8 @@ let $rcode_names = {
   BADCOOKIE: "BADCOOKIE",
   BADSIG: "BADSIG",
 }
+let $transfer_types = {AXFR: 1, IXFR: 2, "252": 1, "251": 2}
+$ocsf._transfer_type = $transfer_types[$event.qtype_name?]? else $transfer_types[string($event.qtype?)]?
 $ocsf.answers = zip(move $event.answers?, move $event.TTLs?).map(x => {
   rdata: x.left.string(),
   ttl: int(count_seconds(x.right) if type_kind(x.right) == "duration" else x.right),
@@ -68,8 +70,12 @@ if $event.query? != null {
     hostname: move $event.query,
     type: move $event.qtype_name?,
   }
-  // qclass/qtype repeat the names already mapped above.
-  drop $event.qclass?, $event.qtype?
+  // Keep a numeric question type when Zeek supplied no mnemonic.
+  // For a combined transfer it describes the request, not the reply.
+  drop $event.qclass?
+  if $ocsf.query.type != null or ($ocsf._transfer_type != null and $ocsf.activity_id == 1) {
+    drop $event.qtype?
+  }
 }
 // OCSF 1.9 distinguishes the DNS transaction ID from a packet UID.
 $ocsf.transaction_id = move $event.trans_id?
@@ -128,4 +134,24 @@ if $ocsf.rcode_id? == null {
   $ocsf.status_id = 2
 }
 
-@name = "ocsf.dns_activity"
+if $ocsf._transfer_type != null {
+  @name = "ocsf.dns_zone_transfer_activity"
+  $ocsf.class_uid = 4015
+  // Zeek combines questions and replies in one transaction.
+  if $ocsf.activity_id == 1 {
+    $ocsf.transfer_type_id = $ocsf._transfer_type
+  } else {
+    $ocsf.activity_id = 4
+    $event.qtype_name = move $ocsf.query?.type?
+  }
+  $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
+  $ocsf.dns_zone = move $ocsf.query?.hostname?
+  $ocsf.records = move $ocsf.answers
+  $event.qclass_name = move $ocsf.query?.class?
+  $ocsf.start_time = move $ocsf.query_time
+  $ocsf.end_time = move $ocsf.response_time
+  drop $ocsf.query?, $ocsf.opcode_id, $ocsf.flag_ids
+} else {
+  @name = "ocsf.dns_activity"
+}
+drop $ocsf._transfer_type

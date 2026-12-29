@@ -1,0 +1,28 @@
+---
+pre-compare: sort
+---
+
+from {record_type: "AXFR", message_type: "Query"},
+     {record_type: "IXFR", message_type: "Query"},
+     {record_type: "IXFR", message_type: "Response", answer: ["192.0.2.42"], ttl: [60]},
+     {query_type: "Notify", record_type: "SOA"},
+     {record_type: "AXFR", message_type: "Traffic"}
+tag = ["network", "resolution", "dns"]
+_time = 2026-02-01T08:00:00Z
+src_ip = 192.0.2.1
+query = "example.org"
+transaction_id = "1986"
+vendor = "Example"
+splunk::ocsf::from_cim
+this = ocsf_cast(ocsf_derive(this))
+assert class_uid == 4015 and transaction_id == 1986 and dns_zone == "example.org"
+splunk::cim::from_ocsf this, into=cim
+splunk::ocsf::from_cim cim, into=back
+back = ocsf_cast(ocsf_derive(back))
+assert back.type_uid == type_uid and back.transaction_id == transaction_id
+assert back.dns_zone == dns_zone and back.transfer_type_id? == transfer_type_id?
+if activity_id == 2 {
+  assert back.records[0].rdata == "192.0.2.42" and back.records[0].ttl == 60
+  assert back.records[0].type? == null
+}
+select type_uid, transfer_type_id?

@@ -40,8 +40,10 @@ if $event.graph.initiatedBy.user? != null {
   }
 } else if $event.graph.initiatedBy.app? != null {
   $event.ocsf.actor = {
-    app_name: move $event.graph.initiatedBy.app.displayName?,
-    app_uid: move $event.graph.initiatedBy.app.appId?,
+    application: {
+      name: $event.graph.initiatedBy.app.displayName?,
+      uid: $event.graph.initiatedBy.app.appId?,
+    } if $event.graph.initiatedBy.app.displayName? != null or $event.graph.initiatedBy.app.appId? != null,
     user: {
       uid: move $event.graph.initiatedBy.app.servicePrincipalId?,
       type_id: 4,
@@ -50,13 +52,14 @@ if $event.graph.initiatedBy.user? != null {
 }
 drop $event.graph.initiatedBy?
 
-let $account_activity_ids = {
+let $user_activity_ids = {
   "Add user": 1,
-  "Enable account": 2,
-  "Change user password": 3,
-  "Reset user password": 4,
+  "Update user": 2,
+  "Enable account": 4,
+  "Change user password": 8,
+  "Reset user password": 9,
   "Disable account": 5,
-  "Delete user": 6,
+  "Delete user": 3,
 }
 let $group_activity_ids = {
   "Add member to group": 3,
@@ -73,7 +76,7 @@ match $event.graph.category {
     $event.graph._ocsf_class = "group_management"
   }
   "UserManagement" => {
-    $event.graph._ocsf_class = "account_change"
+    $event.graph._ocsf_class = "user_management"
   }
   _ => {
     $event.graph._ocsf_class = "entity_management"
@@ -92,20 +95,20 @@ match $event.graph._ocsf_class {
       name: $event.graph._target_groups[0]?.displayName? else $event.graph.targetResources[0]?.displayName?,
     }
     if $event.graph._target_users[0]? != null {
-      $event.ocsf.user = {
-        uid: $event.graph._target_users[0]?.id?,
-        full_name: $event.graph._target_users[0]?.displayName?,
-        email_addr: $event.graph._target_users[0]?.userPrincipalName?,
+      $event.ocsf.users = $event.graph._target_users.map(member => {
+        uid: member.id?,
+        full_name: member.displayName?,
+        email_addr: member.userPrincipalName?,
         type_id: 1,
-      }
+      })
     }
     drop $event.graph._target_groups?
     drop $event.graph._target_users?
   }
-  "account_change" => {
-    @name = "ocsf.account_change"
-    $event.ocsf.class_uid = 3001
-    $event.ocsf.activity_id = $account_activity_ids[$event.ocsf.message]? else 99
+  "user_management" => {
+    @name = "ocsf.user_management"
+    $event.ocsf.class_uid = 3007
+    $event.ocsf.activity_id = $user_activity_ids[$event.ocsf.message]? else 99
     $event.ocsf.user = {
       uid: $event.graph.targetResources[0]?.id?,
       full_name: $event.graph.targetResources[0]?.displayName?,

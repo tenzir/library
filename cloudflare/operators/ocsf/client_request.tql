@@ -37,7 +37,7 @@ $ocsf.http_request = {
   user_agent: move $cloudflare.ClientRequestUserAgent?,
   version: move $cloudflare.ClientRequestProtocol?,
   uid: $cloudflare.RayID?,
-  referrer: move $cloudflare.ClientRequestReferer? else (
+  referrer: $cloudflare.ClientRequestReferer? else (
     $cloudflare.ClientRefererScheme? + "://" + $cloudflare.ClientRefererHost?
     + ($cloudflare.ClientRefererPath? else "")
     + ($cloudflare.ClientRefererQuery? else "")
@@ -47,14 +47,35 @@ $ocsf.http_request = {
     hostname: move $cloudflare.ClientRequestHost?,
     path: move $cloudflare.ClientRequestPath?,
     query_string: (
-      (move $cloudflare.ClientRequestQuery?).trim_start("?")
-      else ($cloudflare.ClientRequestURI?).split("?", max=1)[1]?
+      $cloudflare.ClientRequestQuery?.trim_start("?")
+      else $cloudflare.ClientRequestURI?.split("?", max=1)[1]?
     ),
   },
 }
-drop $cloudflare.ClientRefererScheme?, $cloudflare.ClientRefererHost?,
-  $cloudflare.ClientRefererPath?, $cloudflare.ClientRefererQuery?,
-  $cloudflare.ClientRequestURI?
+// Fields leave the source record when the mapping used them or they are
+// null. The referrer parts stay when the full referrer took precedence.
+if (
+  ($cloudflare.ClientRequestReferer? == null and $ocsf.http_request.referrer != null)
+  or (
+    $cloudflare.ClientRefererScheme? == null
+    and $cloudflare.ClientRefererHost? == null
+    and $cloudflare.ClientRefererPath? == null
+    and $cloudflare.ClientRefererQuery? == null
+  )
+) {
+  drop $cloudflare.ClientRefererScheme?, $cloudflare.ClientRefererHost?,
+    $cloudflare.ClientRefererPath?, $cloudflare.ClientRefererQuery?
+}
+// The URI repeats the path and the query string, unless the query string
+// came from `ClientRequestQuery`.
+if (
+  $cloudflare.ClientRequestURI? == null
+  or ($cloudflare.ClientRequestQuery? == null
+      and $cloudflare.ClientRequestURI.split("?", max=1)[0] == $ocsf.http_request.url.path)
+) {
+  drop $cloudflare.ClientRequestURI?
+}
+drop $cloudflare.ClientRequestReferer?, $cloudflare.ClientRequestQuery?
 replace $ocsf.http_request.url.query_string, what="", with=null
 $ocsf.http_request.url.url_string = (
   $ocsf.http_request.url.scheme + "://" + $ocsf.http_request.url.hostname
@@ -78,27 +99,46 @@ if ("." + $ocsf.http_request.url?.hostname?).ends_with("." + $cloudflare.ZoneNam
 $ocsf.http_response = {code: $cloudflare.EdgeResponseStatus?} if $cloudflare.EdgeResponseStatus? != null
 $ocsf.proxy_http_response = {code: $cloudflare.OriginResponseStatus?} if $cloudflare.OriginResponseStatus? != null
 drop $cloudflare.EdgeResponseStatus?, $cloudflare.OriginResponseStatus?
+// Only a valid HTTP status code states an outcome.
 $ocsf.status_id = (
-  1 if $ocsf.http_response.code? < 400
-  else 2 if $ocsf.http_response.code? < 600
+  1 if $ocsf.http_response.code? >= 100 and $ocsf.http_response.code? < 400
+  else 2 if $ocsf.http_response.code? >= 400 and $ocsf.http_response.code? < 600
   else 0
 )
 
 // --- OCSF: source endpoint (the client) -------
 
 // OCSF requires an endpoint to have an identity, such as an IP address.
-$ocsf.src_endpoint = {
-  ip: ip($cloudflare.ClientIP?),
-  port: $cloudflare.ClientSrcPort?,
-  type_id: cloudflare::$device_type_ids[$cloudflare.ClientDeviceType?]?,
-  autonomous_system: {
-    number: $cloudflare.ClientASN?,
-    name: $cloudflare.ClientASNDescription?,
-  } if $cloudflare.ClientASN? != null,
-} if $cloudflare.ClientIP? != null
-drop $cloudflare.ClientIP?, $cloudflare.ClientSrcPort?,
-  $cloudflare.ClientDeviceType?, $cloudflare.ClientASN?,
-  $cloudflare.ClientASNDescription?
+if $cloudflare.ClientIP? != null {
+  $ocsf.src_endpoint = {
+    ip: move $cloudflare.ClientIP,
+    port: move $cloudflare.ClientSrcPort?,
+    type_id: cloudflare::$device_type_ids[move $cloudflare.ClientDeviceType?]?,
+    autonomous_system: null,
+  }
+  if $cloudflare.ClientASN? != null {
+    $ocsf.src_endpoint.autonomous_system = {
+      number: move $cloudflare.ClientASN,
+      name: move $cloudflare.ClientASNDescription?,
+    }
+  }
+  if $cloudflare.ClientASN? == null and $cloudflare.ClientASNDescription? == null {
+    drop $cloudflare.ClientASN?, $cloudflare.ClientASNDescription?
+  }
+} else {
+  $ocsf.src_endpoint = null
+  // Without an IP address, the other client fields stay unless null.
+  if (
+    $cloudflare.ClientSrcPort? == null
+    and $cloudflare.ClientDeviceType? == null
+    and $cloudflare.ClientASN? == null
+    and $cloudflare.ClientASNDescription? == null
+  ) {
+    drop $cloudflare.ClientSrcPort?, $cloudflare.ClientDeviceType?,
+      $cloudflare.ClientASN?, $cloudflare.ClientASNDescription?
+  }
+  drop $cloudflare.ClientIP?
+}
 // Cloudflare reports `XX` for an unknown country and `T1` for Tor exit nodes,
 // neither of which is an ISO 3166-1 country code, so they stay under
 // `unmapped`.
@@ -107,8 +147,8 @@ if $cloudflare.ClientCountry?.to_upper() not in [null, "XX", "T1"] {
     country: (move $cloudflare.ClientCountry?).to_upper(),
     region: move $cloudflare.ClientRegionCode?,
     city: move $cloudflare.ClientCity?,
-    lat: float(move $cloudflare.ClientLatitude?),
-    long: float(move $cloudflare.ClientLongitude?),
+    lat: move $cloudflare.ClientLatitude?,
+    long: move $cloudflare.ClientLongitude?,
   }
 }
 
@@ -116,12 +156,19 @@ if $cloudflare.ClientCountry?.to_upper() not in [null, "XX", "T1"] {
 
 // Cloudflare is the reverse proxy between the client and the origin. The
 // data center that received the request is the proxy endpoint.
-$ocsf.proxy_endpoint = {
-  name: $cloudflare.EdgeColoCode?,
-  uid: string($cloudflare.EdgeColoID?),
-  ip: ip($cloudflare.EdgeServerIP?),
-} if $cloudflare.EdgeColoCode? != null
-drop $cloudflare.EdgeColoCode?, $cloudflare.EdgeColoID?, $cloudflare.EdgeServerIP?
+if $cloudflare.EdgeColoCode? != null {
+  $ocsf.proxy_endpoint = {
+    name: move $cloudflare.EdgeColoCode,
+    uid: string(move $cloudflare.EdgeColoID?),
+    ip: move $cloudflare.EdgeServerIP?,
+  }
+} else {
+  $ocsf.proxy_endpoint = null
+  if $cloudflare.EdgeColoID? == null and $cloudflare.EdgeServerIP? == null {
+    drop $cloudflare.EdgeColoCode?, $cloudflare.EdgeColoID?,
+      $cloudflare.EdgeServerIP?
+  }
+}
 
 $ocsf.connection_info = {
   direction_id: 1,

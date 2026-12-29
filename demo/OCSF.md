@@ -1,6 +1,6 @@
 # OCSF workload generator
 
-Generate synthetic OCSF 1.9 events with Tenzir. The `demo::ocsf` operators of
+Generate synthetic OCSF 1.10 events with Tenzir. The `demo::ocsf` operators of
 the `demo` package emit events that you can pass to any destination. Unlike
 the package's feeds, which replay recorded data, these events are synthetic.
 The separate `generate_legacy` operator produces OCSF 1.6.0 events for five
@@ -60,7 +60,7 @@ dataset as NDJSON. The operators live in the `demo::ocsf` namespace.
 
 ## Configure a workload
 
-The following controls apply to the OCSF 1.9 generators. For a smaller
+The following controls apply to the OCSF 1.10 generators. For a smaller
 OCSF 1.6 workload, see [Generate legacy events](#generate-legacy-events).
 
 `demo::ocsf` and `generate` accept these options:
@@ -208,7 +208,7 @@ dataset to NDJSON.
 ## Inspect the event mix
 
 Each class has its own operator under `operators/classes/`. The package covers
-Base Event and 45 OCSF 1.9.0 classes. It leaves out the classes that OCSF 1.9
+Base Event and 45 OCSF 1.10.0 classes. It leaves out the classes that OCSF 1.10
 deprecates and classes for which the package has no source to model, such as
 kernel, memory, registry, and unmanned-system events.
 
@@ -294,7 +294,7 @@ responses. Required class fields remain present.
 ## Generate base events
 
 Many sources never get a specific OCSF mapping. The generator emits them
-as OCSF 1.9 Base Events: `class_uid`, `category_uid`, and `type_uid` are `0`, or
+as OCSF 1.10 Base Events: `class_uid`, `category_uid`, and `type_uid` are `0`, or
 `type_uid` is `99` when `activity_id` is `99` (Other) and the source names its
 own `activity_name`. `severity_id` is always present, but about half of these
 events carry `0` (Unknown) and most others `1` (Informational). Sources with a
@@ -344,7 +344,7 @@ reports one, and the `unmapped` fields as `extra`.
 ## Add profile context
 
 The generator covers all 13 core profiles and both OS extension profiles in
-OCSF 1.9.0. Incident findings declare `incident`, and cloud resource inventories
+OCSF 1.10.0. Incident findings declare `incident`, and cloud resource inventories
 always include cloud context. Each selected profile is declared in
 `metadata.profiles` and populates its corresponding event fields. Native raw
 formats retain the context their source format supports. Events can combine
@@ -644,9 +644,9 @@ declarations. They build 1.6 events directly from fixture values.
 | `raw` | `"none"` | `"json"` adds a generic source record as `raw_data`. |
 
 The legacy operator has a fixed schema version and a smaller interface than
-the 1.9 generators. Native vendor log rendering, exact-count needles,
+the 1.10 generators. Native vendor log rendering, exact-count needles,
 optional schema drift, and historical office-hour patterns are available
-through the 1.9 generators. Unsupported legacy options fail compilation;
+through the 1.10 generators. Unsupported legacy options fail compilation;
 invalid argument values emit a diagnostic and no events.
 
 To combine both versions with exact counts, merge their streams:
@@ -661,7 +661,7 @@ merge {
 This produces exactly 100,000 events, with 10% using OCSF 1.6.0. The stream
 order is unspecified. The runnable
 [`ocsf-legacy-mixed.tql`](examples/ocsf-legacy-mixed.tql) example writes this dataset
-as NDJSON. The existing generators continue to emit only OCSF 1.9.0.
+as NDJSON. The existing generators continue to emit only OCSF 1.10.0.
 
 ## Choose an output
 
@@ -705,7 +705,7 @@ check process ancestry, file metadata, scan
 counters, certificate SANs, and observable identities.
 Random UUIDs, timestamps, and complete event records are not snapshot values.
 Legacy tests also check all five 1.6 classes, their field layouts, source
-messages, class filters, empty output, and a mixed 1.6/1.9 stream.
+messages, class filters, empty output, and a mixed 1.6/1.10 stream.
 
 Events carry these native Tenzir kinds: bool, int, uint, float, time,
 duration, string, IP, subnet, list, and record.

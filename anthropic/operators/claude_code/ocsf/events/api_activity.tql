@@ -16,7 +16,8 @@ $ocsf._mapping.api_operation = $claude_code.http_method? else
                  $claude_code.event_name
 // Use explicit operation evidence; never infer read/write intent from a tool name.
 $ocsf._mapping.http_verb = ($claude_code.http_method? else "").to_lower()
-$ocsf._mapping.api_activity_id = 2 if $ocsf._mapping.http_verb in ["get", "head"] else
+$ocsf._mapping.api_activity_id = 5 if ($claude_code.tool_name?.to_lower() == "listmcpresourcestool") else
+                   2 if $ocsf._mapping.http_verb in ["get", "head"] else
                    3 if $ocsf._mapping.http_verb in ["put", "patch"] else
                    4 if $ocsf._mapping.http_verb == "delete" else
                    1 if $ocsf._mapping.http_verb == "post" or $claude_code.event_name in [
@@ -117,6 +118,29 @@ if $claude_code.event_name in ["user_prompt", "claude_code.interaction"] {
   $ocsf.message_context.response_text = move $claude_code.content?
 }
 $ocsf.metadata.profiles = ["ai_operation"]
+// A span can describe several completions. Only use a unique finish reason.
+if $claude_code.event_name in ["api_request", "api_response_body", "assistant_response", "claude_code.llm_request"] {
+  let $reasons = {
+    end_turn: 1, stop: 1, stop_sequence: 1,
+    max_tokens: 2, length: 2, model_context_window_exceeded: 2,
+    tool_use: 3, tool_calls: 3,
+    content_filter: 5, refusal: 5,
+    subagent_stop: 6,
+  }
+  $ocsf._mapping.finish = $claude_code.attributes?["gen_ai.response.finish_reasons"]?
+  $ocsf._mapping.reason = $claude_code.attributes?.stop_reason?
+  if $ocsf._mapping.reason == null and type_kind($ocsf._mapping.finish) == "list" {
+    if $ocsf._mapping.finish.length() == 1 {
+      $ocsf._mapping.reason = $ocsf._mapping.finish[0]
+    }
+  }
+  if type_kind($ocsf._mapping.reason) == "string" and $ocsf._mapping.reason != "" {
+    $ocsf.ai_status.stop_reason_id = $reasons[$ocsf._mapping.reason]? else 99
+    if $ocsf.ai_status.stop_reason_id == 99 {
+      $ocsf.ai_status.stop_reason = $ocsf._mapping.reason
+    }
+  }
+}
 $ocsf.ai_agent = $ocsf._mapping.ai_agent
 if ($claude_code.trace_id? else "") != "" {
   $ocsf.trace = {

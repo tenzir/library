@@ -1,0 +1,20 @@
+// The mapping yields the same OCSF event whether the reader inferred types or
+// not. Each Logpush record of the test inputs is parsed both ways and mapped;
+// `unmapped` keeps what the reader delivered and is not compared. `mismatched`
+// counts the records whose two OCSF events differ.
+from_file f"{env("TENZIR_INPUTS")}/*.ndjson" {
+  read_lines
+}
+enumerate index
+mode = ["plain", "inferred"]
+unroll mode
+if mode == "inferred" {
+  cloudflare = line.parse_json(infer_types=true)
+} else {
+  cloudflare = line.parse_json()
+}
+cloudflare::ocsf::map cloudflare, ocsf
+ocsf = ocsf_cast(ocsf)
+drop ocsf.unmapped?
+summarize index, variants=distinct(ocsf.print_ndjson())
+summarize events=count(), mismatched=sum(1 if variants.length() > 1 else 0)

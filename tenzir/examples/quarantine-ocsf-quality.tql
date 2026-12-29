@@ -2,13 +2,25 @@
 name: Quarantine OCSF events with quality problems
 description: |
   Streams the Okta System Log, normalizes it to OCSF, and tags data quality
-  problems. Tagged events go to an S3 quarantine bucket, clean events to
-  Splunk.
+  problems by event class. Group events identify the group even when no
+  member changes. Authentication and user management events identify a user.
+  Tagged events go to an S3 quarantine bucket and clean events go to Splunk.
 ---
 
 okta::fetch "example.okta.com", bearer_token=secret("OKTA_BEARER_TOKEN")
 okta::ocsf::normalize
-tenzir::ocsf::quality required="user.name, src_endpoint.ip"
+match class_uid {
+  3002 | 3007 => {
+    tenzir::ocsf::quality required="user.name, src_endpoint.ip"
+  }
+  3006 => {
+    // Membership changes carry a list in users. A group deletion needs no member.
+    tenzir::ocsf::quality required="group.name, src_endpoint.ip"
+  }
+  _ => {
+    tenzir::ocsf::quality required="src_endpoint.ip"
+  }
+}
 if metadata?.tags?.map(t => t.name.starts_with("quality.")).any() == true {
   to_s3 "s3://example-quarantine/ocsf/" {
     write_ndjson

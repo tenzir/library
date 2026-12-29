@@ -1,0 +1,32 @@
+---
+pre-compare: sort
+---
+
+// Synthetic PAN-OS records; every value is invented. PAN-OS writes some
+// columns with values that state that it has none:
+// - Application `incomplete`, `insufficient-data`, or `not-applicable` when
+//   App-ID identified no application.
+// - Session end reason `n/a` for records other than `end`, and `unknown`
+//   when the PAN-OS version doesn't record end reasons.
+// - Threat category `unknown` or `N/A`.
+// They don't become `app_name`, `status_detail`, or a finding type, and stay
+// in `unmapped`. Real values next to them still map.
+// https://docs.paloaltonetworks.com/ngfw/administration/monitoring/use-syslog-for-monitoring/syslog-field-descriptions/traffic-log-fields
+// https://live.paloaltonetworks.com/docs/DOC-1549
+from_file env("TENZIR_INPUT") {
+  read_lines
+}
+this = line.parse_syslog(infer_types=true)
+paloalto::ocsf::normalize
+this = ocsf_cast(ocsf_derive(this))
+this = {
+  class_name: class_name,
+  sequence: metadata.sequence,
+  app_name: app_name?,
+  status_detail: status_detail?,
+  finding_types: finding_info?.types?,
+  application: unmapped.application?,
+  session_end_reason: unmapped.session_end_reason?,
+  threat_category: unmapped.threat_category?,
+}
+drop_null_fields

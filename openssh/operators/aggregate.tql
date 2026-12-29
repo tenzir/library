@@ -56,12 +56,14 @@ args:
 
 // Authentication evidence attaches either to the next terminal outcome or to
 // the preceding successful outcome. Terminal records close an attempt.
-$openssh._role = ("before" if $openssh.template in ["accepted_certificate", "accepted_key", "partial", "postponed", "ssh_connection"]
+$openssh._role = ("before" if $openssh.template in ["accepted_certificate", "accepted_key", "key_refused", "partial", "postponed", "ssh_connection", "user_refused"]
   else "failure_evidence" if $openssh.template in ["account_locked", "certificate_invalid", "failed", "invalid_user", "max_auth_attempts", "missing_login_user", "pam_authentication_failure", "pam_more_failures", "pam_user_unknown"]
   else "terminal" if $openssh.template in ["accepted", "too_many_authentication_failures"]
-  else "terminal" if $openssh.template == "connection_closed" and $openssh.outcome == "failure"
+  else "terminal" if $openssh.template in ["connection_closed", "connection_reset"]
+    and $openssh.category == "authentication" and $openssh.outcome == "failure"
   else "after" if $openssh.template in ["pam_session_opened", "session_closed", "session_started", "user_child"]
   else "network_logoff" if $openssh.template in ["closing_connection", "disconnected", "received_disconnect", "transferred"]
+  else "network_logoff" if $openssh.template == "connection_reset" and $openssh.category == "ssh"
   else "standalone")
 $openssh._terminal = $openssh._role == "terminal"
 $openssh._terminal_outcome = $openssh.outcome if $openssh._terminal else null
@@ -167,7 +169,8 @@ if $openssh._role == "standalone" {
   // pam_faillock outranks both.
   _sel = [
     _arecs.where(r => r.o.template == "account_locked").first(),
-    _arecs.where(r => not (r.o.template in ["accepted_certificate", "accepted_key", "certificate_invalid", "pam_session_opened", "partial", "received_disconnect", "postponed", "missing_login_user", "pam_more_failures", "pam_user_unknown", "session_closed", "ssh_connection", "transferred", "user_child"])).last(),
+    _arecs.where(r => not (r.o.template in ["accepted_certificate", "accepted_key", "certificate_invalid", "key_refused", "pam_session_opened", "partial", "received_disconnect", "postponed", "missing_login_user", "pam_more_failures", "pam_user_unknown", "session_closed", "ssh_connection", "transferred", "user_child", "user_refused"])).last(),
+    _arecs.where(r => r.o.refusal_reason != null).last(),
     _arecs.first(),
   ].where(c => c != null).first()
   _locked = _arecs.where(r => r.o.template == "account_locked").first() != null
@@ -178,7 +181,7 @@ if $openssh._role == "standalone" {
   // A failed method, also for an invalid user, so that the verdict keeps it.
   _tried = _arecs.where(r => r.o.template in ["failed", "invalid_user"] and r.o.method != null)
   _cert = _arecs.where(r => r.o.template == "certificate_invalid").first()
-  _close = _arecs.where(r => r.o.template == "connection_closed").first()
+  _close = _arecs.where(r => r.o.template in ["connection_closed", "connection_reset"]).first()
   _child = _arecs.where(r => r.o.template == "user_child").map(r => r.o.child_process_id).where(c => c != null).first()
   _start = _arecs.where(r => r.o.template == "session_started").first()
   _end = _arecs.where(r => r.o.template == "session_closed").first()
@@ -197,23 +200,22 @@ if $openssh._role == "standalone" {
   _attempt_users = _arecs.where(r => r.role == "failure_evidence"
     or (r.role == "terminal" and r.outcome == "failure")).map(r => r.o.user.name?).where(u => u != null).distinct()
   _auth_methods = _arecs.where(r => r.o.template in ["accepted", "partial"]).map(r => r.o.method).where(m => m != null)
+  _refused = _arecs.where(r => r.o.refusal_reason != null)
   _raws = _arecs.map(r => r.o.syslog.raw?).where(x => x != null)
   _severity = _arecs.map(r => r.o.syslog.severity?).where(s => s != null).min()
   _n = _arecs.length()
 
   // A failed record folds into a terminal close or lock; a postponed record
   // contributes the credential context it announced.
-  _fold_close = _fail != null and _sel.o.template == "connection_closed"
+  _fold_close = _fail != null and _sel.o.template in ["connection_closed", "connection_reset"]
   _fold_lock = _fail != null and _sel.o.template == "account_locked"
   _fold_postponed = _post != null and _sel.o.template != "postponed"
 
   $openssh = {
     method: (_fail.o?.method? if _fold_close or _fold_lock
-      else (_post.o?.method? if _fold_postponed
-      else _sel.o.method)) else _tried.last().o?.method?,
+      else _sel.o.method else (_post.o?.method? if _fold_postponed else null)) else _tried.last().o?.method?,
     protocol: (_fail.o?.protocol? if _fold_close or _fold_lock
-      else (_post.o?.protocol? if _fold_postponed
-      else _sel.o.protocol)) else _tried.last().o?.protocol?,
+      else _sel.o.protocol else (_post.o?.protocol? if _fold_postponed else null)) else _tried.last().o?.protocol?,
     credential: (_fail.o?.credential? if _fold_close or _fold_lock else _sel.o.credential) else _tried.last().o?.credential?,
     // Earlier failures with another method or key remain visible.
     failed_attempts: (_tried.map(r => {method: r.o.method, credential: r.o.credential}).distinct()
@@ -223,6 +225,7 @@ if $openssh._role == "standalone" {
     disconnect_code: _disc.o?.disconnect_code? if _disc != null else _sel.o.disconnect_code,
     disconnect_reason: _disc.o?.disconnect_reason? if _disc != null else _sel.o.disconnect_reason,
     network_reason: _sel.o.network_reason,
+    offered_algorithms: _sel.o.offered_algorithms,
     connection_number: _sel.o.connection_number,
     connection_pid: _sel.o.connection_pid,
     rdomain: (_conn.o?.rdomain? if _conn != null and _sel.o.category == "authentication"
@@ -247,10 +250,22 @@ if $openssh._role == "standalone" {
     session_id: _sel.o.session_id,
     child_process_id: _child if _child != null else _sel.o.child_process_id,
     auth_failure_reason: _sel.o.auth_failure_reason else _arecs.map(r => r.o.auth_failure_reason).where(x => x != null).first(),
+    // Set below: the refusal that explains a failed attempt, and all refusals
+    // when the explanation does not cover them.
+    refusal_reason: null,
+    refusal_reasons: _refused.map(r => r.o.refusal_reason).distinct(),
+    penalty_source: _sel.o.penalty_source,
+    penalty_seconds: _sel.o.penalty_seconds,
+    penalty_reason: _sel.o.penalty_reason,
+    penalty_active: _sel.o.penalty_active,
+    throttling_time: _sel.o.throttling_time,
+    dropped_connections: _sel.o.dropped_connections,
+    server_reason: _sel.o.server_reason,
     pam_more_failures: _arecs.map(r => r.o.pam_more_failures).where(x => x != null).first(),
     bytes_sent: _arecs.map(r => r.o.bytes_sent).where(x => x != null).first(),
     bytes_received: _arecs.map(r => r.o.bytes_received).where(x => x != null).first(),
     source_hostname: _sel.o.source_hostname,
+    destination_hostname: _sel.o.destination_hostname,
     template: _fail.o?.template? if _fold_close else _sel.o.template,
     activity: _sel.o.activity,
     outcome: _sel.o.outcome,
@@ -317,6 +332,19 @@ if $openssh._role == "standalone" {
   }
   $openssh.raw_data_size = $openssh.raw_data.length_bytes()
 
+  // A refused user cannot sign in with any method. A refused key explains the
+  // failure only when no other method was tried after it, and a verdict that
+  // names its own reason stands.
+  if $openssh.outcome == "failure" and $openssh.template not in ["account_locked", "max_auth_attempts", "too_many_authentication_failures"] {
+    $openssh.refusal_reason = _refused.where(r => r.o.template == "user_refused").last().o?.refusal_reason?
+    if $openssh.refusal_reason == null and ($openssh.method == null or $openssh.method in ["hostbased", "none", "publickey"]) {
+      $openssh.refusal_reason = _refused.last().o?.refusal_reason?
+    }
+  }
+  if $openssh.refusal_reasons.length() == 0 or $openssh.refusal_reasons == [$openssh.refusal_reason] {
+    $openssh.refusal_reasons = null
+  }
+
   // A verdict may omit the peer that companion evidence names, such as the
   // address of an older invalid-user record or the host name from PAM.
   if $openssh.category == "authentication" and $openssh.source.ip == null {
@@ -339,7 +367,7 @@ if $openssh._role == "standalone" {
   }
   drop _arecs, _sel, _locked, _pam, _disc, _post, _fail, _cert, _close, _child
   drop _tried, _start, _end, _conn, _accepted_keys, _attempt_users, _auth_methods
-  drop _raws, _severity, _n, _fold_close, _fold_lock, _fold_postponed
+  drop _refused, _raws, _severity, _n, _fold_close, _fold_lock, _fold_postponed
 
   // A transport open contributes endpoint and timing context to a matching
   // authentication event. Without a login attempt, it stays an SSH
@@ -430,7 +458,7 @@ if $openssh._principal {
   if $openssh.pam_actor.uid? == null {
     drop $openssh.pam_actor
   }
-  if $openssh.destination.ip? == null {
+  if $openssh.destination.ip? == null and $openssh.destination.port? == null {
     drop $openssh.destination
   }
 } else {

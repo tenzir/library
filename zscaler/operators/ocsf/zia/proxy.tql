@@ -24,21 +24,64 @@ let $activity_map = {
   PUT: 7,
   TRACE: 8,
   PATCH: 9,
+  ACL: 10,
+  "BASELINE-CONTROL": 11,
+  BIND: 12,
+  CHECKIN: 13,
+  CHECKOUT: 14,
+  COPY: 15,
+  LABEL: 16,
+  LINK: 17,
+  LOCK: 18,
+  MERGE: 19,
+  MKACTIVITY: 20,
+  MKCALENDAR: 21,
+  MKCOL: 22,
+  MKREDIRECTREF: 23,
+  MKWORKSPACE: 24,
+  MOVE: 25,
+  ORDERPATCH: 26,
+  PRI: 27,
+  PROPFIND: 28,
+  PROPPATCH: 29,
+  QUERY: 30,
+  REBIND: 31,
+  REPORT: 32,
+  SEARCH: 33,
+  UNBIND: 34,
+  UNCHECKOUT: 35,
+  UNLINK: 36,
+  UNLOCK: 37,
+  UPDATE: 38,
+  UPDATEREDIRECTREF: 39,
+  "VERSION-CONTROL": 40,
 }
-$ocsf.activity_id = $activity_map[$event.requestmethod]? else 0
+$event.requestmethod = string($event.requestmethod)
+if $event.requestmethod != null {
+  $ocsf.activity_id = $activity_map[$event.requestmethod]? else 99
+  if $ocsf.activity_id == 99 {
+    $ocsf.activity_name = $event.requestmethod
+  }
+} else {
+  $ocsf.activity_id = 0
+}
 
 $ocsf.category_uid = 4
 $ocsf.class_uid = 4002
 $ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
 
+// NSS spells the threat severity capitalized, such as `High`. Without a
+// threat, NSS writes `None` and states no severity.
 let $severities = {
-  None: 0,
   low: 2,
   medium: 3,
   high: 4,
   critical: 5,
 }
-$ocsf.severity_id = $severities[move $event.threatseverity]? else 0
+$ocsf.severity_id = $severities[$event.threatseverity.to_lower()]? else 0
+if $ocsf.severity_id != 0 or $event.threatseverity == null {
+  drop $event.threatseverity
+}
 
 // --- OCSF: context attributes -----------------
 
@@ -46,19 +89,19 @@ $ocsf.app_name = move $event.appname
 
 $ocsf.metadata.profiles = ["host", "network_proxy", "security_control"]
 
-$ocsf.time = parse_time(move $event.datetime, "%a %b %d %H:%M:%S %Y")
+// A timestamp that doesn't parse stays in `unmapped`, and the event has no
+// time.
+$ocsf.time = move $event.datetime?
 
 // --- OCSF: primary attributes -----------------
 
-if $event.status != null {
-  // The key-value parser keeps the status code a string.
-  $event.status = $event.status.int()
-  if $event.status >= 200 and $event.status < 400 {
+$ocsf.status_id = 0
+// A status that is no number stays in `unmapped`.
+if $event.status? != null {
+  if $event.status >= 100 and $event.status < 400 {
     $ocsf.status_id = 1
-  } else if $event.status >= 400 {
+  } else if $event.status >= 400 and $event.status < 600 {
     $ocsf.status_id = 2
-  } else {
-    $ocsf.status_id = 0
   }
   $ocsf.status_code = $event.status.string()
 }
@@ -67,19 +110,19 @@ $ocsf.status_detail = move $event.reason
 
 // Source Endpoint (The client machine)
 $ocsf.src_endpoint = {
-  ip: ip(move $event.ClientIP)
+  ip: move $event.ClientIP,
 }
 
 // Destination Endpoint (The web server)
 $ocsf.dst_endpoint = {
-  ip: ip(move $event.serverip),
+  ip: move $event.serverip,
   domain: move $event.hostname,
 }
 
 $ocsf.traffic = {
-  bytes_in: int(move $event.responsesize),
-  bytes_out: int(move $event.requestsize),
-  bytes: int(move $event.transactionsize)
+  bytes_in: move $event.responsesize,
+  bytes_out: move $event.requestsize,
+  bytes: move $event.transactionsize,
 }
 
 $ocsf.http_request = {
@@ -94,48 +137,70 @@ $ocsf.http_request = {
   }
 }
 
-$ocsf.http_response = {
-  code: move $event.status,
-  content_type: move $event.contenttype
+// OCSF requires a response to have a status code. Without one, the content
+// type stays in `unmapped`.
+if $ocsf.status_code? != null {
+  $ocsf.http_response = {
+    code: move $event.status,
+    content_type: move $event.contenttype,
+  }
 }
 
 // --- OCSF: Host profile -----------
 
+// Objects without a value stay out of the event. NSS states no device type.
 $ocsf.actor = {
   user: {
     name: move $event.user,
-    org: {
-      // ou: org unit
-      ou_name: move $event.department?,
-    },
   },
 }
-
-$ocsf.device = {
-  hostname: move $event.devicehostname?,
-  owner: {
-    name: move $event.deviceowner?,
-  },
+if $event.department? != null {
+  // ou: org unit
+  $ocsf.actor.user.org = {ou_name: move $event.department}
 }
+if $event.devicehostname? != null or $event.deviceowner? != null {
+  $ocsf.device = {
+    hostname: move $event.devicehostname?,
+    type_id: 0,
+  }
+  if $event.deviceowner? != null {
+    $ocsf.device.owner = {name: move $event.deviceowner}
+  }
+}
+drop $event.department?, $event.devicehostname?, $event.deviceowner?
 
 // --- OCSF: Network Proxy profile -----------
 
 // The ZIA node
 $ocsf.proxy_endpoint = {
-  ip: ip(move $event.clientpublicIP),
-  name: move $event.location
+  ip: move $event.clientpublicIP,
+  name: move $event.location,
 }
 
 // --- OCSF: Security Control profile -----------
 
 let $actions = {
-  "Allowed": 1,
-  "Blocked": 2,
-  "Quarantined": 3,
-  "Isolated": 5
+  Allowed: {action_id: 1, disposition_id: 1},
+  Blocked: {action_id: 2, disposition_id: 2, status_id: 2},
+  Quarantined: {action_id: 2, disposition_id: 3, status_id: 2},
+  // Isolation renders the page in a remote browser, so ZIA states no failed
+  // outcome, and the response code belongs to its redirect.
+  Isolated: {action_id: 2, disposition_id: 4, status_id: 0},
 }
-$ocsf.action_id = $actions[$event.action]? else 0
-drop $event.action
+if $event.action == null {
+  $ocsf.action_id = 0
+} else if $event.action in $actions.keys() {
+  $ocsf.action_id = $actions[$event.action].action_id
+  $ocsf.disposition_id = $actions[$event.action].disposition_id
+  // A blocked or quarantined request failed, whatever response ZIA sent instead.
+  $ocsf.status_id = $actions[$event.action].status_id? else $ocsf.status_id
+  drop $event.action
+} else {
+  $ocsf.action_id = 99
+  $ocsf.action = $event.action
+  $ocsf.disposition_id = 99
+  $ocsf.disposition = move $event.action
+}
 
 if $event.threatname != null {
   $ocsf.malware = [{
@@ -148,6 +213,6 @@ if $event.threatname != null {
 // - zia.threatclass
 // - zia.threatcategory
 
-$ocsf.risk_score = int(move $event.pagerisk)
+$ocsf.risk_score = move $event.pagerisk
 
 // --- Finalize ---------------------------------
