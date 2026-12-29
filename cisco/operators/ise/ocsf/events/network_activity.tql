@@ -50,28 +50,34 @@ if $ocsf.connection_info? != null {
   $ocsf.connection_info.direction_id = 0
 }
 
-// The counters run from the start of the session. Input is what the network
+// The counters run from the start of the session, so an interim update repeats
+// the bytes of the ones before it. Only the stop has the final total, which can
+// be summed across sessions and belongs to `traffic`. Input is what the network
 // device received from the endpoint, and the gigawords are the high 32 bits.
 // Source: https://www.rfc-editor.org/rfc/rfc2869#section-5.1
 _attributes = $ise.attributes
 if _attributes["Acct-Input-Octets"]?.match_regex("^[0-9]+$") {
-  $ocsf.cumulative_traffic.bytes_out = int(_attributes["Acct-Input-Octets"]) + int(_attributes["Acct-Input-Gigawords"]? else "0") * 4294967296
+  _counters.bytes_out = int(_attributes["Acct-Input-Octets"]) + int(_attributes["Acct-Input-Gigawords"]? else "0") * 4294967296
   drop $ise.attributes["Acct-Input-Octets"], $ise.attributes["Acct-Input-Gigawords"]?
 }
 if _attributes["Acct-Output-Octets"]?.match_regex("^[0-9]+$") {
-  $ocsf.cumulative_traffic.bytes_in = int(_attributes["Acct-Output-Octets"]) + int(_attributes["Acct-Output-Gigawords"]? else "0") * 4294967296
+  _counters.bytes_in = int(_attributes["Acct-Output-Octets"]) + int(_attributes["Acct-Output-Gigawords"]? else "0") * 4294967296
   drop $ise.attributes["Acct-Output-Octets"], $ise.attributes["Acct-Output-Gigawords"]?
 }
 if _attributes["Acct-Input-Packets"]?.match_regex("^[0-9]+$") {
-  $ocsf.cumulative_traffic.packets_out = int(move $ise.attributes["Acct-Input-Packets"])
+  _counters.packets_out = int(move $ise.attributes["Acct-Input-Packets"])
 }
 if _attributes["Acct-Output-Packets"]?.match_regex("^[0-9]+$") {
-  $ocsf.cumulative_traffic.packets_in = int(move $ise.attributes["Acct-Output-Packets"])
+  _counters.packets_in = int(move $ise.attributes["Acct-Output-Packets"])
 }
 if _attributes["Acct-Session-Time"]?.match_regex("^[0-9]+$") {
-  $ocsf.cumulative_traffic.timespan = {
-    duration_secs: int(move $ise.attributes["Acct-Session-Time"]),
-    type_id: 2,
+  _counters.timespan.duration = int(move $ise.attributes["Acct-Session-Time"]) * 1000
+}
+if _counters? != null {
+  if $ocsf.activity_id == 2 {
+    $ocsf.traffic = _counters
+  } else {
+    $ocsf.cumulative_traffic = _counters
   }
 }
-drop _attributes
+drop _attributes, _counters?

@@ -1,6 +1,6 @@
 ---
 description: |
-  Normalizes a syslog event carrying a Cisco ISE message to OCSF 1.9.
+  Normalizes a syslog event carrying a Cisco ISE message to OCSF 1.10.
 
   The input is a raw syslog line or the record that `read_syslog`,
   `parse_syslog`, or a log shipper makes of it. The operator reassembles
@@ -20,9 +20,9 @@ description: |
   ```
 
   Use the operator on a stream that holds all segments of a message. Complete
-  messages leave without delay, as `cisco::ise::reassemble` describes. Use
-  `cisco::ise::ocsf::map` instead when your pipeline already contains a
-  structured ISE event.
+  messages leave within a fraction of a second, as `cisco::ise::reassemble`
+  describes. Use `cisco::ise::ocsf::map` instead when your pipeline already
+  contains a structured ISE event.
 
   When other products send to the same endpoint, select the ISE messages first,
   for example by the source address, the application name, or the tag, which
@@ -134,6 +134,8 @@ if $into.origin == null {
   $into.origin = $into.source.hostname?
 }
 cisco::ise::reassemble $into.payload, $into.reassembly, category=$into.category, origin=$into.origin, on=$into.on, span=$span
+// Messages leave the reassembly one by one. Batches make the mapping faster.
+batch timeout=100ms
 cisco::ise::parse $into.reassembly.message, $into.ise, category=$into.category, reassembly=$into.reassembly
 $into.ise.syslog = $into.source
 // The mapping keeps the ISE category, so a tag that repeats it adds nothing.
