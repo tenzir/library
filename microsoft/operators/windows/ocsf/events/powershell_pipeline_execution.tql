@@ -1,0 +1,69 @@
+---
+description: Windows PowerShell Pipeline Execution Details (EID 800) → OCSF Script Activity (1009, Execute)
+args:
+  positional:
+    - name: windows
+      description: The Windows event to map.
+      type: field
+    - name: ocsf
+      description: The field that receives the OCSF event.
+      type: field
+---
+
+@name = "ocsf.script_activity"
+
+$ocsf.category_uid = 1
+$ocsf.class_uid = 1009
+$ocsf.activity_id = 1  // Execute
+$ocsf.type_uid = $ocsf.class_uid * 100 + $ocsf.activity_id
+
+// The classic Windows PowerShell log writes three unnamed inserts: the
+// command line of the pipeline (param1), the context (param2), and the
+// details of each command (param3). The details stay in unmapped.
+$ocsf.script = {
+  type_id: 2,  // PowerShell
+  script_content: {
+    value: move $windows.EventData.param1?,
+  },
+}
+// The classic log comes from a legacy provider, for which Windows writes 0 as
+// the process and thread ID. A process needs an ID.
+$ocsf.actor = {}
+if $windows.System.Execution?.ProcessID? not in [null, 0] {
+  $ocsf.actor.process = {
+    pid: move $windows.System.Execution.ProcessID,
+    ptid: move $windows.System.Execution.ThreadID?,
+  }
+}
+drop $windows.System.Execution?
+
+// The context is a rendered "Key=Value" block, one entry per line, that
+// describes the host. Like the ContextInfo of the PowerShell engine events,
+// it is not escaped, so doubling every backslash keeps those of paths and
+// accounts, such as `C:\temp` and `EXAMPLE\alice`. The complete block stays
+// in unmapped, because it contains additional host, engine, runspace, and
+// pipeline details.
+if $windows.EventData.param2? != null {
+  _context = $windows.EventData.param2.trim().replace("\\", "\\\\").parse_kv(
+    field_split=r"\s*\r?\n\s*",
+    value_split=r"=",
+    infer_types=false,
+  )
+  // A file needs a path.
+  if _context.ScriptName? not in [null, ""] {
+    $ocsf.script.file = {
+      path: _context.ScriptName,
+      name: _context.ScriptName.split("\\")[-1],
+      type_id: 1,
+    }
+    $ocsf.script.name = $ocsf.script.file.name
+  }
+  if $ocsf.actor.process? != null and _context.HostApplication? not in [null, ""] {
+    $ocsf.actor.process.cmd_line = _context.HostApplication
+  }
+  // The user object needs a name.
+  if _context.UserId? not in [null, ""] {
+    microsoft::windows::ocsf::account _context.UserId, $ocsf.actor.user
+  }
+  drop _context
+}
