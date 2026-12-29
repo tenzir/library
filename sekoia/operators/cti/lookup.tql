@@ -1,0 +1,96 @@
+---
+description: |
+  Looks up an observable in Sekoia Intelligence
+  (`GET /v2/inthreat/indicators/context`) and emits one event per matching
+  STIX 2.1 context bundle.
+
+  Each returned bundle contains available related context (the matching
+  indicator, first-level relationships, related threat actors or malware,
+  courses of action, sources, and TLP markings, subject to Sekoia's API limit
+  of 100 related objects per bundle). If Sekoia Intelligence has no record for
+  the observable, the operator emits no event.
+
+  Use this operator inside `each` for selective on-demand enrichment, wrapping
+  the lookup with `summarize` when you want to preserve input events that have
+  no remote context.
+args:
+  named:
+    - name: value
+      type: string
+      description: Observable value to look up, such as an IP address, domain, URL, or hash.
+    - name: type
+      type: string
+      description: |
+        Observable type, either a STIX type accepted by Sekoia (`ipv4-addr`,
+        `ipv6-addr`, `domain-name`, `url`, `file`, `email-addr`,
+        `mac-addr`, and others) or a short alias (`ip`, `ipv4`, `ipv6`,
+        `domain`, `email`, `hash`, `mac`).
+    - name: api_key
+      type: secret
+      description: Sekoia API key with permission to query Intelligence Center.
+    - name: url
+      type: string
+      default: "https://api.sekoia.io"
+      description: Base URL of the Sekoia REST API for your region.
+---
+
+let $base = $url.trim_end("/")
+let $valid_types = [
+  "ipv4-addr",
+  "ipv6-addr",
+  "domain-name",
+  "url",
+  "file",
+  "filename",
+  "email-addr",
+  "email-message",
+  "mac-addr",
+  "autonomous-system",
+  "windows-registry-key",
+  "x509-certificate",
+  "user-account",
+  "process",
+  "directory",
+  "artifact",
+  "mutex",
+  "software",
+  "phone-number",
+  "individual",
+  "organization",
+  "address",
+  "text",
+  "observable-relationship",
+]
+let $aliases = {
+  ipv4: "ipv4-addr",
+  ipv6: "ipv6-addr",
+  domain: "domain-name",
+  email: "email-addr",
+  hash: "file",
+  mac: "mac-addr",
+}
+let $resolved = (("ipv6-addr" if ":" in $value else "ipv4-addr") if $type == "ip"
+  else ($aliases[$type]? else $type))
+
+from {_type: $resolved, _value: $value.trim()}
+strict {
+  assert _value != "", message="value must not be empty"
+  assert _type in $valid_types,
+    message=f"unsupported Sekoia observable type `{$type}`"
+}
+each {
+  strict {
+    from_http f"{$base}/v2/inthreat/indicators/context?type={$this._type.encode_url()}&value={$this._value.encode_url()}",
+      headers={Authorization: f"Bearer {$api_key}"} {
+      read_json raw=true
+      summarize _envelopes=collect(this)
+      assert _envelopes.length() == 1,
+        message=f"Sekoia CTI lookup returned {_envelopes.length()} response envelope(s), expected 1"
+      this = _envelopes.first()
+      assert "items" in this.keys() and type_kind(items) == "list",
+        message="Sekoia CTI lookup response is missing an `items` list"
+    }
+  }
+  unroll items
+  this = items
+}
