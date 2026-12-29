@@ -1,0 +1,167 @@
+---
+description: |
+  Maps a structured FreeRADIUS event to OCSF.
+
+  The first positional field holds the event produced by `radius::parse`. The
+  second receives OCSF Authentication (class 3002) or an OCSF Base Event:
+
+  ```tql
+  radius::ocsf::map event, ocsf
+  ```
+
+  An authentication result becomes an Authentication event with activity
+  Logon. The user is the RADIUS `User-Name`, and its realm after `@` becomes
+  `user.domain`. The RADIUS client, the NAS that the user connects through,
+  becomes the destination endpoint. The calling station becomes the source
+  endpoint: its MAC address for Wi-Fi and wired 802.1X, or its IP address for
+  a VPN. Requests from the inner tunnel of PEAP or EAP-TTLS use EAP as
+  protocol, and other requests the `Auth-Type` that `radiusd` logs, or RADIUS.
+
+  A `time` or `hostname` in the event sets the event time or the device host
+  name. The mapper consumes the structured source event: translated fields
+  become OCSF attributes, and the remaining source fields become `unmapped`.
+  Provenance remains the caller's decision.
+args:
+  positional:
+    - name: event
+      type: field
+      description: The structured source event to map.
+    - name: ocsf
+      type: field
+      description: The field that receives the OCSF event.
+---
+
+// `radius.log` states the level of each message.
+let $log_level_severities = {
+  debug: 1,
+  auth: 1,
+  proxy: 1,
+  acct: 1,
+  info: 1,
+  warning: 2,
+  error: 3,
+}
+let $status_ids = {
+  login_ok: 1,
+  login_incorrect: 2,
+  invalid_user: 2,
+  rejected_in_post_auth: 2,
+  multiple_logins: 2,
+}
+// `Auth-Type` values of `radiusd`, in lower case.
+let $auth_protocol_ids = {
+  pap: 7,
+  chap: 8,
+  eap: 9,
+}
+let $metadata = {
+  version: "1.10.0",
+  log_name: "radiusd",
+  log_provider: "FreeRADIUS",
+  log_source: "radiusd",
+  product: {
+    name: "FreeRADIUS",
+    vendor_name: "FreeRADIUS",
+  },
+}
+
+// Readers can deliver the time as text.
+if $event.time?.type_kind() == "string" {
+  $event.time = time($event.time)
+}
+
+if $event.category? == "authentication" {
+  @name = "ocsf.authentication"
+  $ocsf = {
+    time: move $event.time?,
+    category_uid: 3,
+    class_uid: 3002,
+    activity_id: 1,
+    type_uid: 300201,
+    severity_id: 0,
+    status_id: $status_ids[$event.template?.string()]? else 0,
+    metadata: $metadata,
+    message: string(move $event.status_text?),
+    logon_type_id: 3,
+    is_remote: true,
+    auth_protocol_id: 10,
+  }
+  // `Login incorrect` alone states no reason, but the other rejections name
+  // their cause in the status text.
+  $ocsf.status_detail = string($event.reason?)
+  if $ocsf.status_detail == null and $event.template? in ["invalid_user", "rejected_in_post_auth", "multiple_logins"] {
+    $ocsf.status_detail = $ocsf.message
+  }
+  drop $event.reason?, $event.result?
+  if $event.user?.name? != null {
+    $ocsf.user = {name: string(move $event.user.name)}
+    if $ocsf.user.name.match_regex("^[^@]+@[^@]+$") {
+      $ocsf.user.domain = $ocsf.user.name.split("@")[1]
+    }
+  }
+  // Without a `User-Name`, the event has no user, which OCSF requires.
+  drop $event.user?
+  // The RADIUS client is the NAS, such as an access point, a switch, or a VPN
+  // gateway. Its `NAS-Port` is no network port and stays in `unmapped`.
+  if ip($event.client?.name?) != null {
+    $ocsf.dst_endpoint = {ip: ip(move $event.client.name)}
+  } else if $event.client?.name? != null {
+    $ocsf.dst_endpoint = {name: string(move $event.client.name)}
+  }
+  // The `Calling-Station-Id` names the device that connects: a MAC address for
+  // 802.1X, or an IP address for a VPN. Other values stay in `unmapped`.
+  $event._mac = $event.calling_station_id?.string().replace_regex("[-:.]", "")
+  if $event.calling_station_id?.string().match_regex(r"^(?:[0-9A-Fa-f]{2}[-:]){5}[0-9A-Fa-f]{2}$|^[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}$|^[0-9A-Fa-f]{12}$") == true {
+    $ocsf.src_endpoint = {
+      mac: $event._mac.to_lower().replace_regex("^(..)(..)(..)(..)(..)(..)$", r"\1:\2:\3:\4:\5:\6"),
+    }
+    drop $event.calling_station_id
+  } else if ip($event.calling_station_id?) != null {
+    $ocsf.src_endpoint = {ip: ip(move $event.calling_station_id)}
+  }
+  drop $event._mac
+  // An inner-tunnel request of PEAP or EAP-TTLS is part of an EAP exchange.
+  if $event.tunnel? == "TLS tunnel" {
+    $ocsf.auth_protocol_id = 9
+  } else if $event.auth_type? != null {
+    $ocsf.auth_protocol_id = $auth_protocol_ids[$event.auth_type.string().to_lower()]? else 99
+    if $ocsf.auth_protocol_id == 99 {
+      $ocsf.auth_protocol = $event.auth_type.string()
+    }
+  } else if $event.credential? == "<CHAP-Password>" {
+    $ocsf.auth_protocol_id = 8
+  }
+} else {
+  @name = "ocsf.base_event"
+  $ocsf = {
+    time: move $event.time?,
+    category_uid: 0,
+    class_uid: 0,
+    activity_id: 0,
+    type_uid: 0,
+    severity_id: 0,
+    status_id: 0,
+    metadata: $metadata,
+    message: string(move $event.message?),
+  }
+}
+
+// The request number correlates the messages about one request. It restarts
+// with `radiusd`.
+if $event.request_number? != null {
+  $ocsf.metadata.correlation_uid = (move $event.request_number).string()
+}
+if $log_level_severities[$event.level?.string().to_lower()]? != null {
+  $ocsf.metadata.log_level = $event.level.string()
+  $ocsf.severity_id = $log_level_severities[(move $event.level).string().to_lower()]
+}
+$ocsf.metadata.profiles = ["host"]
+// Without a host name, the event has no device. The source states no device
+// type.
+if $event.hostname? != null {
+  $ocsf.device = {
+    hostname: string(move $event.hostname),
+    type_id: 0,
+  }
+}
+$ocsf.unmapped = drop_null_fields(move $event)

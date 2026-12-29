@@ -1,0 +1,152 @@
+---
+description: |
+  Parses a FreeRADIUS (`radiusd`) log message.
+
+  The first positional field holds the message, either the body of a Syslog
+  message or a full line of `radius.log`. The second receives the structured
+  event:
+
+  ```tql
+  radius::parse message, event
+  ```
+
+  A `radius.log` line starts with a time and a log level, such as
+  `Tue Jan  6 10:00:00 2026 : Auth: `. The parser turns them into `time` and
+  `level`. The time has no time zone and counts as UTC. A Syslog body states
+  neither, because the Syslog envelope carries them.
+
+  The parser recognizes the authentication results that `radiusd` logs with
+  `auth = yes` in the `log` section of `radiusd.conf`: `Login OK`,
+  `Login incorrect`, `Invalid user`, `Rejected in post-auth`, and
+  `Multiple logins`. Other messages become events of the `daemon` or `unknown`
+  category that keep the message in `message`.
+
+  With `auth_goodpass` or `auth_badpass`, `radiusd` appends the password to the
+  user name, as in `[alice/<via Auth-Type = eap>]`. The parser splits off the
+  placeholders that `radiusd` logs instead of a password, such as
+  `<via Auth-Type = eap>` or `<CHAP-Password>`, into `credential`. It cannot
+  tell a password in clear text from a user name that contains a slash, so
+  such a password stays in the user name.
+
+  The parser leaves the input field unchanged.
+args:
+  positional:
+    - name: log
+      type: field
+      description: The source field to parse.
+    - name: radius
+      type: field
+      description: The field that receives the parsed event.
+---
+
+// `radius.log` prefixes each message with its time and level, and `radiusd`
+// prefixes messages about a request with the request number in parentheses.
+let $envelope_pattern = r"^(?:(?<time>[A-Z][a-z]{2} [A-Z][a-z]{2} [ 0-9][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4}) : (?<level>[A-Za-z]+): )?(?:\((?<request_number>[0-9]+)\) )?(?<body>.*)$"
+let $auth_classifier_pattern = r"^(?:Login OK|Login incorrect|Invalid user|Rejected in post-auth|Multiple logins)\b"
+// `<status>: [<user>] (from client <client> port <port>[ cli <cli>][ via <tunnel>])[ <extra>]`,
+// where `<status>` is the result with an optional reason in parentheses.
+let $auth_grok = r"(?<status_text>(?<result>Login OK|Login incorrect|Invalid user|Rejected in post-auth|Multiple logins)(?: \((?<reason>.*)\)| - (?<dash_reason>.*?))?(?<mpp> \[MPP attempt\])?)\s*: \[(?<login>.*)\] \(from client (?<client_name>.+?) port (?<client_port>[0-9]+)(?: cli (?<calling_station_id>.*?))?(?: via (?<tunnel>TLS tunnel|proxy to virtual server))?\)(?: (?<extra>.*))?"
+// Placeholders that `radiusd` logs instead of a password.
+let $credential_pattern = r"^(?<name>.*)/(?<credential><(?:via Auth-Type = (?<auth_type>[^>]*)|CHAP-Password|no User-Password attribute)>)$"
+let $daemon_pattern = r"^(?:Ready to process requests|Signalled to terminate|Exiting normally|Received HUP signal|Loaded virtual server|Debugger not attached|FreeRADIUS Version|Starting - reading configuration files)"
+let $templates = {
+  "Login OK": "login_ok",
+  "Login incorrect": "login_incorrect",
+  "Invalid user": "invalid_user",
+  "Rejected in post-auth": "rejected_in_post_auth",
+  "Multiple logins": "multiple_logins",
+}
+
+if $log == null {
+  @name = "radius.parser_error"
+  $radius = {
+    category: "parser",
+    template: "missing_message",
+    parser: {
+      warning: "missing required input field",
+      field: "message",
+    },
+  }
+} else {
+  // The pattern matches every line, so it never warns. Intermediate results
+  // live in `$radius` so that the operator writes no other field.
+  $radius = {
+    envelope: $log.parse_grok($envelope_pattern),
+    grok: null,
+    login: null,
+    event: null,
+  }
+  if $radius.envelope.body.match_regex($auth_classifier_pattern) {
+    $radius.grok = $radius.envelope.body.parse_grok(
+      "^(?:%{RADIUS_AUTH}|%{GREEDYDATA:other})$",
+      pattern_definitions={RADIUS_AUTH: $auth_grok},
+    )
+    if $radius.grok == null or $radius.grok.other? != null {
+      @name = "radius.parser_error"
+      $radius.event = {
+        category: "parser",
+        template: "parse_grok_failed",
+        message: $radius.envelope.body,
+        parser: {
+          warning: "failed to parse radiusd message",
+          reason: "recognized message template did not match detailed grok parser",
+        },
+      }
+    } else {
+      @name = "radius.authentication"
+      if $radius.grok.login.match_regex($credential_pattern) {
+        $radius.login = $radius.grok.login.parse_grok($credential_pattern)
+      } else {
+        $radius.login = {name: $radius.grok.login}
+      }
+      $radius.event = {
+        category: "authentication",
+        template: $templates[$radius.grok.result],
+        result: $radius.grok.result,
+        status_text: $radius.grok.status_text,
+        reason: $radius.grok.reason? else $radius.grok.dash_reason?,
+        user: {name: $radius.login.name} if $radius.login.name != "<no User-Name attribute>",
+        credential: $radius.login.credential?,
+        auth_type: $radius.login.auth_type?,
+        client: {
+          name: $radius.grok.client_name,
+          port: int($radius.grok.client_port),
+        },
+        calling_station_id: $radius.grok.calling_station_id?,
+        tunnel: $radius.grok.tunnel?,
+        extra: $radius.grok.extra?,
+      }
+      // `Multiple logins (max 2) [MPP attempt]` states the limit, not a reason.
+      if $radius.event.template == "multiple_logins" {
+        $radius.event.max_logins = int($radius.event.reason?.parse_grok("^max %{INT:max}$").max?)
+        $radius.event.mpp_attempt = $radius.grok.mpp? != null
+        $radius.event.reason = null
+      }
+    }
+  } else if $radius.envelope.body.match_regex($daemon_pattern) {
+    @name = "radius.daemon"
+    $radius.event = {
+      category: "daemon",
+      message: $radius.envelope.body,
+    }
+  } else {
+    @name = "radius.unsupported"
+    $radius.event = {
+      category: "unknown",
+      message: $radius.envelope.body,
+      parser: {
+        warning: "unsupported radiusd message template",
+      },
+    }
+  }
+  if $radius.envelope.time? != null {
+    $radius.event.time = $radius.envelope.time.parse_time("%a %b %e %H:%M:%S %Y")
+  }
+  if $radius.envelope.level? != null {
+    $radius.event.level = $radius.envelope.level
+  }
+  if $radius.envelope.request_number? != null {
+    $radius.event.request_number = int($radius.envelope.request_number)
+  }
+  $radius = move $radius.event
+}
