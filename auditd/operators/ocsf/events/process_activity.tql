@@ -34,27 +34,33 @@ if $audit.type == "USER_CMD" {
   $ocsf.launch_type_id = 3
   auditd::ocsf::actor $audit.syscall, $audit.syscall_enriched, $ocsf.actor
   $ocsf.process = $ocsf.actor.process
-  $ocsf.process.cmd_line = $audit.arguments?.join(" ") else $audit.proctitle?.join(" ")
+  $ocsf.process.cmd_line = $audit.arguments?.join(" ")
   $ocsf.process.working_directory = $audit.cwd
   // The first PATH record names the file that the call received.
   $audit._target = $audit.paths.first()
   $audit.paths = $audit.paths.slice(begin=1)
-  if $ocsf.status_id? == 2 and $audit._target != null {
-    // A failed call leaves the calling image in place: the actor still runs
-    // it, and the process file is the attempted one.
-    auditd::ocsf::file $audit._target, $audit.cwd, $ocsf.process.file
-    drop $ocsf.process.name
+  if $ocsf.status_id? == 2 {
+    // The caller still runs the old image. Only PATH and EXECVE describe
+    // the attempted image, and either record can be absent.
+    $ocsf.actor.process.cmd_line = $audit.proctitle?.join(" ")
+    drop $ocsf.process.name?
+    if $audit._target.fields?.name? not in [null, "", "(null)"] {
+      // Only AT_FDCWD resolves a relative execveat path against the cwd.
+      if $audit.name == "execveat" and $audit.syscall.a0? not in ["ffffff9c", "ffffffffffffff9c"] {
+        $audit.cwd = null
+      }
+      auditd::ocsf::file $audit._target, $audit.cwd, $ocsf.process.file
+    } else {
+      drop $ocsf.process.file?
+    }
   } else {
+    $ocsf.process.cmd_line = $ocsf.process.cmd_line else $audit.proctitle?.join(" ")
     $ocsf.actor.process = {pid: $ocsf.process.pid}
   }
   if $audit._target != null {
     $audit.paths = [$audit._target, ...$audit.paths]
   }
-  drop $audit._target, $audit.cwd
-  if $ocsf.status_id? != 2 {
-    // The arguments and the process title describe the new image.
-    drop $audit.proctitle
-  }
+  drop $audit._target, $audit.cwd, $audit.proctitle
 } else if $audit.name in ["exit", "exit_group"] {
   $ocsf.activity_id = 2
   auditd::ocsf::actor $audit.syscall, $audit.syscall_enriched, $ocsf.actor
