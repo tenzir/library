@@ -1,0 +1,19 @@
+---
+name: Receive audit records over TCP and name the sender
+description: |
+  Receives plain `audit.log` lines over TCP, as `audisp-remote` sends them with
+  `format = ascii`, and maps them to OCSF. When the audit daemon runs without
+  `name_format`, the records don't name their host, so the address of the
+  sender becomes the device. Behind a relay, that is the address of the relay.
+---
+
+accept_tcp "0.0.0.0:5140" {
+  read_lines
+  // Normalize inside the connection. Hosts can use the same audit stamp, and
+  // records without a host name would otherwise end up in one event.
+  auditd::ocsf::normalize
+  if device? == null {
+    device = {ip: $peer.ip, type_id: 0}
+  }
+}
+this = ocsf_derive(this)
