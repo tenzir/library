@@ -17,6 +17,7 @@ created: 2026-12-23T09:57:51.201398Z
 | Account identity on import | `user_result` | `user` |
 | Group members | `user` | `users` (list) |
 | Privilege and vulnerability targets | `resource` | `resources` (list) |
+| Application on file hosting and web resource events | `actor.app_name` | `actor.application.name` |
 | DNS transaction ID | `query.packet_uid` | `transaction_id` |
 | DNS transfers | `4003` · `query.hostname` | `4015` · `dns_zone` |
 | Transfer answers | `answers` | `records` |
