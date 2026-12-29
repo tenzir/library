@@ -26,6 +26,16 @@ if $audit.type == "USER_MGMT" {
     name: $audit.record.acct? if $audit.record.acct? not in [null, "?"] else null,
   }]
   drop $audit.record.acct?
+} else if $audit.type == "USER_ACCT" {
+  // Older versions of gpasswd describe the change in a sentence, such as
+  // `user nora added by root to group docker`, and name the group in `acct`.
+  $audit._change = $audit._op.parse_grok(r"^(?:user (?<user>\S+) (?<change>added|removed) by .*|.*)$")
+  $ocsf.activity_id = 3 if $audit._change.change == "added" else (4 if $audit._change.change == "removed" else 9)
+  $ocsf.group = {name: move $audit.record.acct?}
+  if $audit._change.user != null {
+    $ocsf.users = [{name: $audit._change.user}]
+  }
+  drop $audit._change
 } else {
   // Group records name the group in `grp`, or in `acct` without `grp`, and
   // the group ID in `id`.

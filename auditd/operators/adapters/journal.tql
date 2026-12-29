@@ -19,6 +19,11 @@ description: |
   metadata.log_provider = "journald"
   ```
 
+  Some systemd versions write a number such as `AUDIT1103` for the types that
+  userspace programs send. The operator restores the name, such as `CRED_ACQ`.
+  It also reads the entries of Vector's `journald` source, which renames
+  `MESSAGE` to `message` and `_HOSTNAME` to `host`.
+
   Export the journal with `journalctl _TRANSPORT=audit -o json`. Entries without
   an audit ID or a timestamp give `null`.
 args:
@@ -36,9 +41,13 @@ args:
 // The journal takes the timestamp from the record stamp, which has
 // milliseconds.
 $line = (
-  ("node=" + $entry._HOSTNAME + " " if $entry._HOSTNAME? != null else "")
-    + "type=" + ($entry._AUDIT_TYPE_NAME? else "UNKNOWN[" + $entry._AUDIT_TYPE + "]")
+  (f"node={$entry._HOSTNAME? else $entry.host?} " if ($entry._HOSTNAME? else $entry.host?) != null else "")
+    + "type=" + (
+      $entry._AUDIT_TYPE_NAME? if not $entry._AUDIT_TYPE_NAME?.match_regex(r"^AUDIT[0-9]+$") else null
+        else auditd::$userspace_types[$entry._AUDIT_TYPE?.string()]?
+        else f"UNKNOWN[{$entry._AUDIT_TYPE?}]"
+    )
     + " msg=audit(" + ($entry._SOURCE_REALTIME_TIMESTAMP?.int() / 1000000).floor().int().string()
     + "." + (1000 + ($entry._SOURCE_REALTIME_TIMESTAMP?.int() / 1000).floor().int() - ($entry._SOURCE_REALTIME_TIMESTAMP?.int() / 1000000).floor().int() * 1000).string().slice(begin=1)
-    + ":" + $entry._AUDIT_ID? + "): " + $entry.MESSAGE.replace_regex(r"^\S+ ", "")
+    + ":" + $entry._AUDIT_ID? + "): " + ($entry.MESSAGE? else $entry.message?).replace_regex(r"^\S+ ", "")
 )

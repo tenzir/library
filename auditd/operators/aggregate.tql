@@ -21,6 +21,9 @@ description: |
   pipeline. `auditd::ocsf::normalize` does this implicitly. Leave it out for
   one OCSF event per audit event.
 
+  A failed credential step (`CRED_ACQ`, `CRED_REFR`, `CRED_DISP`) does not fail
+  a login whose session opens, or a logoff whose session closes.
+
   The records of a login correlate by node and by the process that ran the PAM
   stack, such as `sshd` or `sudo`. A `CRED_ACQ` record of a helper process of
   the same program joins the login with the same audit session (`ses`). A
@@ -58,9 +61,11 @@ args:
 
 let $logon = ["USER_AUTH", "USER_ACCT", "CRED_ACQ", "CRED_REFR", "LOGIN", "USER_START", "USER_LOGIN", "USER_ERR"]
 let $logoff = ["USER_END", "CRED_DISP", "USER_LOGOUT"]
+let $credentials = ["CRED_ACQ", "CRED_REFR", "CRED_DISP"]
 let $unset = ["4294967295", "-1"]
 
-if $audit.records?.where(r => r.type in [...$logon, ...$logoff]).length() > 0 {
+// `gpasswd` reports group changes in USER_ACCT records, which are no logins.
+if $audit.records?.where(r => r.type in [...$logon, ...$logoff] and not (r.fields.msg?.exe? else "").ends_with("/gpasswd")).length() > 0 {
   $audit._pam = $audit.records.where(r => r.type in [...$logon, ...$logoff]).first()
   // The kernel's LOGIN record reports the new session in `ses` and the
   // outcome as 1 or 0. PAM records report the outcome in `res`.
@@ -119,10 +124,12 @@ if $audit.records?.where(r => r.type in [...$logon, ...$logoff]).length() > 0 {
   batch timeout=1s
   _items = _items.sort()
   // A failed record ends an attempt, unless the failed login outcome of the
-  // same attempt follows. Only logons with a failure need the split.
+  // same attempt follows. Only logons with a failure need the split. Programs
+  // such as systemd and sshd open the session even when setting the
+  // credentials fails, so a failed credential step ends nothing.
   _attempts = [_items]
   if _phase == "logon" and _items.where(i => i.failed).length() > 0 {
-    _closers = zip(_items, [..._items.slice(begin=1), null]).where(p => p.left.failed
+    _closers = zip(_items, [..._items.slice(begin=1), null]).where(p => p.left.failed and p.left.type not in $credentials
       and not (p.right?.type? in ["USER_LOGIN", "USER_ERR"] and p.right?.failed? == true)).map(p => {t: p.left.t, s: p.left.s})
     _attempts = _items.map(i => {
       n: _closers.where(c => c.t < i.t or (c.t == i.t and c.s < i.s)).length(),
@@ -146,7 +153,11 @@ if $audit.records?.where(r => r.type in [...$logon, ...$logoff]).length() > 0 {
       count: _attempts.length(),
       start_time: _attempts.first().t,
       end_time: _attempts.last().t,
-      failed: _attempts.where(i => i.failed).length() > 0,
+      // A failed credential step fails the login only if no session opens, and
+      // the logoff only if no session closes.
+      failed: _attempts.where(i => i.failed and i.type not in $credentials).length() > 0
+        or (_attempts.where(i => i.failed).length() > 0
+        and _attempts.where(i => not i.failed and i.type in ["USER_START", "USER_LOGIN", "USER_END", "USER_LOGOUT"]).length() == 0),
     },
     merged: _attempts.where(i => not (i.t == _speaker.t and i.s == _speaker.s)).map(i => {
       time: i.t,

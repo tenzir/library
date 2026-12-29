@@ -200,13 +200,15 @@ if $audit.records? == null {
         else auditd::$uring_ops[$audit.syscall.uring_op?]?
     )
     // A failed system call returns the negative error number.
-    if $audit.syscall.success? == "no" {
+    $audit._success = move $audit.syscall.success?
+    if $audit._success == "no" {
       $ocsf.status_id = 2
       $ocsf.status_detail = auditd::$errnos[$audit.syscall.exit?.replace("-", "")]?
       $ocsf.status_code = move $audit.syscall.exit?
-    } else if $audit.syscall.success? == "yes" {
+    } else if $audit._success == "yes" {
       $ocsf.status_id = 1
     }
+    drop $audit._success
     drop $audit.syscall_enriched.SYSCALL?, $audit.syscall_enriched.URING_OP?, $audit.syscall_enriched.ARCH?
     // The rule keys that selected the event. Several keys join with 0x01.
     if $audit.syscall.key? != null and $audit.syscall.key not in ["(null)", ""] {
@@ -293,6 +295,8 @@ if $audit.records? == null {
   auditd::ocsf::events::process_activity $audit, $ocsf
 } else if $audit.type in ["DAEMON_ACCEPT", "DAEMON_CLOSE"] {
   auditd::ocsf::events::network_activity $audit, $ocsf
+} else if $audit.type == "USER_ACCT" and $audit.record.exe?.ends_with("/gpasswd") {
+  auditd::ocsf::events::group_management $audit, $ocsf
 } else if $audit.type in ["USER_LOGIN", "USER_LOGOUT", "USER_AUTH", "USER_ACCT", "USER_START", "USER_END", "USER_ERR", "CRED_ACQ", "CRED_REFR", "CRED_DISP", "LOGIN"] {
   auditd::ocsf::events::authentication $audit, $ocsf
 } else if $audit.type in ["ADD_GROUP", "DEL_GROUP", "GRP_MGMT"] or ($audit.type == "USER_MGMT" and $audit.record.grp? != null) {
@@ -322,9 +326,10 @@ if $audit.records? == null {
   if $audit.type == "USER" {
     $ocsf.message = move $audit.record.text?
   }
-  // A decision of SELinux or AppArmor that arrives without its system call
-  // names the process that it applies to.
-  if $audit.type == "AVC" and $audit.record.apparmor? != "STATUS" {
+  // Most records name the process that they apply to, such as a crashed
+  // process or the program that submits a text. A USER_AVC record names the
+  // program that reports the decision, not the one that asked for access.
+  if $audit.record.pid? != null and $audit.type != "USER_AVC" {
     auditd::ocsf::actor $audit.record, $audit.record_enriched, $ocsf.actor
   }
   // AppArmor reports its status at boot, such as `AppArmor Filesystem

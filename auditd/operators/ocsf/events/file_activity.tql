@@ -61,6 +61,20 @@ $audit._file_cwd = $audit._new_cwd if $ocsf.activity_id == 1 else $audit._cwd
 if $audit._file != null {
   auditd::ocsf::file $audit._file, $audit._file_cwd, $ocsf.file
 }
+// Without a file rule, the kernel writes no PATH record. A decision of AppArmor
+// or SELinux still names the file: AppArmor in full, SELinux as `path` or as a
+// bare `name`.
+if $audit.paths.length() == 0 {
+  $audit._denied = $audit.records.where(r => r.type == "AVC" and (r.fields.class? == "file" or r.fields.tclass? in ["file", "dir", "lnk_file", "chr_file", "blk_file", "sock_file", "fifo_file"])).map(r => r.fields.path? else r.fields.name?).where(p => p != null).first()
+  if $audit._denied != null {
+    $ocsf.file = {
+      name: $audit._denied.replace_regex(r"^.*/([^/]+)/*$", "\\1"),
+      path: $audit._denied if $audit._denied.starts_with("/") else null,
+      type_id: 0,
+    }
+  }
+  drop $audit._denied
+}
 $audit._mapped = [$audit._file]
 if $ocsf.activity_id == 5 and $audit._result != null {
   auditd::ocsf::file $audit._result, $audit._new_cwd, $ocsf.file_result

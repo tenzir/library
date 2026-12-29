@@ -13,13 +13,15 @@ args:
 
 // Programs that open a session as another user.
 let $switch_programs = ["su", "sudo", "sudo-rs", "runuser", "doas", "pkexec"]
+// OpenSSH 9.8 and later split sshd into several programs of one service.
+let $sshd_programs = ["sshd", "sshd-session", "sshd-auth"]
 let $no_account = ["?", "(invalid user)", "(unknown)"]
 
 @name = "ocsf.authentication"
 $ocsf.category_uid = 3
 $ocsf.class_uid = 3002
 
-$audit._program = file_name($audit.record.exe?) if $audit.record.exe? not in [null, "?"] else null
+$audit._program = $audit.record.exe.replace_regex(r"^.*/([^/]+)/*$", "\\1") if $audit.record.exe? not in [null, "?"] else null
 // The PAM records of the other audit events of a combined login.
 $audit._more = ($audit.merged? else []).map(m => m.records.map(r => r.fields.msg?).where(x => x?.type_kind() == "record").first()).where(x => x != null)
 if $audit.login? != null {
@@ -78,7 +80,7 @@ if $audit.type == "LOGIN" {
   $ocsf.user = {uid: $audit._actor?.process?.auid?.string()}
   $ocsf.session = {uid: $audit._actor?.session?.uid?}
   if $audit._actor?.process?.file?.name? != null {
-    $ocsf.service = {name: $audit._actor.process.file.name}
+    $ocsf.service = {name: "sshd" if $audit._actor.process.file.name in $sshd_programs else $audit._actor.process.file.name}
   }
 } else {
   // The account that authenticates or logs in. sshd names unknown users
@@ -115,7 +117,7 @@ if $audit.type == "LOGIN" {
   // A virtual console, such as /dev/tty1, is a login at the machine itself.
   if ($audit._terminal? else "").match_regex(r"^(/dev/)?tty[0-9]+$") {
     $ocsf.logon_type_id = 2  // Interactive
-  } else if $audit._terminal? == "ssh" or $audit._program == "sshd" {
+  } else if $audit._terminal? == "ssh" or $audit._program in $sshd_programs {
     // A login through sshd comes from the network, as OpenSSH reports it.
     $ocsf.logon_type_id = 3  // Network
   }
@@ -126,7 +128,7 @@ if $audit.type == "LOGIN" {
   }
   // The program that consumed the PAM stack, such as sshd, sudo, or login.
   if $audit._program != null {
-    $ocsf.service = {name: $audit._program}
+    $ocsf.service = {name: "sshd" if $audit._program in $sshd_programs else $audit._program}
   }
   $ocsf.is_remote = true if $ocsf.src_endpoint?.ip? != null and not $ocsf.src_endpoint.ip.is_loopback() else null
 }
