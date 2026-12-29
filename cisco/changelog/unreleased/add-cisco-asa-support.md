@@ -8,14 +8,23 @@ prs:
 created: 2026-06-18T00:00:00Z
 ---
 
-`cisco::asa::ocsf::normalize` turns Cisco Secure Firewall ASA syslog into OCSF 1.10, and `cisco::asa::parse` and `cisco::asa::ocsf::map` do it in stages:
+The `cisco` package now parses Cisco Secure Firewall ASA syslog and maps it to OCSF 1.10:
 
-- Built, torn down, and reset connections, address translations, access-list and packet denies, module drops, and Botnet Traffic Filter hits → Network Activity (4001).
-- Device, AAA, cut-through proxy, and WebVPN logins and logouts → Authentication (3002).
+```tql
+accept_tcp "0.0.0.0:1470" {
+  read_syslog accept_pri_only=true, raw_message=raw
+}
+cisco::asa::ocsf::normalize
+```
+
+- Connections, address translations, denied and dropped packets, and Botnet Traffic Filter hits → Network Activity (4001).
+- Logins and logouts on the device, through AAA, the cut-through proxy, and WebVPN → Authentication (3002).
 - AnyConnect, IKEv2, and other VPN sessions → Tunnel Activity (4014).
 - Executed commands → Script Activity (1009).
-- Local user changes → User Management (3007).
+- Changes to local users → User Management (3007).
 - Intrusion signatures and threat detection → Detection Finding (2004).
-- Other ASA messages → Base Event, with the message ID in `metadata.event_code`. Firepower messages (`%FTD-`) and other input also become Base Events, unparsed.
+- Other ASA messages → Base Event, with the message ID in `metadata.event_code`. Firepower messages (`%FTD-`) and other input also become Base Events, but we don't parse them.
 
-The operators accept raw lines, the output of `read_syslog`, and messages of log shippers, with and without priority, timestamp, year, time zone, and device ID, in the EMBLEM and RFC 5424 formats, and behind a relay. The `timezone` argument sets the time zone of times without one, and `reference` dates old logs without a year.
+You can pass raw lines, the output of `read_syslog`, or events from a log shipper. The header can use the EMBLEM or RFC 5424 format, come from a relay, or lack the priority, timestamp, or device ID. If your firewall logs local times without a time zone, set `timezone`. If you replay old logs without a year, set `reference`.
+
+To inspect or route the parsed events before mapping them, call `cisco::asa::parse` and `cisco::asa::ocsf::map` yourself.
