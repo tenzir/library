@@ -1,0 +1,16 @@
+---
+name: Find sign-ins through a VPN or Tor
+description: |
+  Looks up the address of each OCSF sign-in once a day per user and keeps the
+  ones that came through a VPN or Tor.
+---
+
+subscribe "ocsf"
+where class_uid == 3002 and activity_id == 1
+// Each lookup counts against the quota of the key.
+deduplicate user.name, src_endpoint.ip, create_timeout=1d
+vpndetection::enrich src_endpoint.ip,
+  into=enrichment.vpndetection,
+  api_key=secret("VPNDETECTION_API_KEY")
+where enrichment.vpndetection.is_vpn? == true or enrichment.vpndetection.is_tor? == true
+publish "sign-ins-through-a-vpn"

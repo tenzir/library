@@ -1,0 +1,43 @@
+---
+description: |
+  Adds to each event whether an IP address belongs to a VPN, Tor, or a relay.
+args:
+  positional:
+    - name: ip
+      type: field
+      description: The field that holds the IP address.
+  named:
+    - name: into
+      type: field
+      default: vpndetection
+      description: The field to write the answer to.
+    - name: api_key
+      type: secret
+      default: null
+      description: The VPNDetection API key.
+    - name: base_url
+      type: string
+      default: "https://api.vpndetection.io"
+      description: The API base URL.
+---
+
+$into = null
+if $ip.ip().is_global() {
+  each $event=this, $address=$ip {
+    from_http f"{$base_url}/{$address}",
+      headers={...({"X-Api-Key": $api_key} if $api_key != null)},
+      timeout=10s,
+      max_retry_count=2,
+      error_field=error {
+      read_json infer_types=true
+    }
+    // The API explains a refusal as `{"error": "<reason>"}`.
+    if error? != null {
+      error = error.string().parse_json().error? else error.string()
+    }
+    // An empty response emits no event, so `summarize` makes up the one result.
+    summarize answer=first(this)
+    this = {...$event, _answer: answer}
+    $into = move _answer
+  }
+}
